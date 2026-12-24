@@ -249,3 +249,52 @@ fn no_speculative_member_jump() {
     let r = p.query(&at("definition", "a.ts", 18), false);
     assert_eq!(r["status"], "partial");
 }
+#[test]
+fn router_path_to_component() {
+    let mut p = project();
+    let source = "import Users from './src/user'; const routes=[{path:'/users',component: Users}]";
+    p.put("routes.ts", source);
+    let hits = p.definition("routes.ts", 0, 55);
+    assert_eq!(hits[0]["name"], "load");
+    assert_eq!(hits[0]["confidence"], "inferred");
+    assert_eq!(p.query(&request("routes"), false)["items"], json!([]));
+}
+#[test]
+fn escaped_uri_hover_uses_original_position() {
+    let mut p = project();
+    p.put("中 文.ts", "import {list} from '@/index';\r\n'🚀'; list()");
+    let mut q = at("hover", "%E4%B8%AD%20%E6%96%87.ts", 7);
+    q["position"]["line"] = json!(1);
+    let r = p.query(&q, false);
+    assert_eq!(r["document"], q["document"]);
+    assert_eq!(
+        r["items"][0]["range"],
+        json!({"start":{"line":1,"character":6},"end":{"line":1,"character":10}})
+    );
+    q["document"]["uri"] = json!("file:///fixture/%2E%2E/main.ts");
+    assert!(p.query(&q, false)["items"].as_array().unwrap().is_empty());
+}
+#[test]
+fn session_cursor_and_scope() {
+    let mut p = project();
+    p.bind("W1", 7);
+    let mut q = request("workspaceSymbol");
+    q["limit"] = json!(1);
+    let old = p.query(&q, false);
+    p.open("S1", "other.ts", 1, "export function alpha(){}");
+    q["cursor"] = old["nextCursor"].clone();
+    assert_eq!(p.query(&q, false)["status"], "stale");
+    p.close("S1", "other.ts");
+    p.put("src/user.ts", "export function changed(){}");
+    assert_eq!(p.query(&q, false)["status"], "stale");
+}
+#[test]
+fn tsconfig_comments_and_trailing_commas() {
+    let mut p = project();
+    p.put(
+        "tsconfig.json",
+        r#"{// comment
+ "compilerOptions":{"paths":{"@/*":["src/*",],},},}"#,
+    );
+    assert_eq!(p.definition("main.ts", 0, 31)[0]["name"], "list");
+}

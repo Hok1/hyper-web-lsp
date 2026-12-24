@@ -110,3 +110,32 @@ fn bounded_declarations() {
         "budgetExceeded"
     );
 }
+#[test]
+fn cli_h1_document() {
+    let base =
+        url::Url::from_directory_path(std::fs::canonicalize("examples/users").unwrap()).unwrap();
+    let file = std::env::temp_dir().join(format!("web-request-{}.json", std::process::id()));
+    let mut q = json!({"contract":"H1","workspaceId":"W1","sessionId":"S1","revision":7,"requestId":"r1","operation":"definition","document":{"uri":base.join("src/Users.vue").unwrap().as_str(),"version":1},"position":{"line":0,"character":27}});
+    let run = |q: &Value| {
+        std::fs::write(&file, q.to_string()).unwrap();
+        cli()
+            .args(["query", "--json", "--root", "examples/users", "--request"])
+            .arg(&file)
+            .output()
+            .unwrap()
+    };
+    let good = run(&q);
+    q["document"].as_object_mut().unwrap().remove("version");
+    let invalid = run(&q);
+    std::fs::remove_file(file).unwrap();
+    let result: Value = serde_json::from_slice(&good.stdout).unwrap();
+    assert_eq!(
+        result["items"][0]["uri"],
+        base.join("src/api/user.ts").unwrap().as_str()
+    );
+    assert_eq!(
+        result["items"][0]["range"],
+        json!({"start":{"line":0,"character":16},"end":{"line":0,"character":20}})
+    );
+    assert!(!invalid.status.success());
+}

@@ -34,6 +34,9 @@ impl Project {
     }
     pub fn query(&self, q: &Value, cancelled: bool) -> Value {
         let mut result = json!({"contract":"H1","requestId":q["requestId"],"workspaceId":q["workspaceId"],"sessionId":q["sessionId"],"revision":q["revision"],"complete":true,"status":"ok","nextCursor":null,"items":[]});
+        if q["document"].is_object() {
+            result["document"] = q["document"].clone()
+        }
         let empty = result.clone();
         let fail = |status: &str| {
             let mut r = empty.clone();
@@ -60,6 +63,20 @@ impl Project {
             return fail("stale");
         }
         let rel = q["document"]["uri"].as_str().and_then(|u| self.relative(u));
+        if matches!(
+            q["operation"].as_str(),
+            Some(
+                "documentSymbol"
+                    | "definition"
+                    | "references"
+                    | "implementation"
+                    | "typeDefinition"
+                    | "hover"
+            )
+        ) && (rel.is_none() || q["document"]["version"].as_u64().is_none())
+        {
+            return fail("error");
+        }
         let path = rel.as_deref().unwrap_or("");
         if let Some(docs) = self.overlays.get(q["sessionId"].as_str().unwrap()) {
             if docs
@@ -70,7 +87,8 @@ impl Project {
             }
             let mut view = self.clone();
             view.overlays.clear();
-            for (k, (_, text)) in docs {
+            for (k, (version, text)) in docs {
+                view.snapshot = view.snapshot.wrapping_add(*version);
                 view.put(k, text)
             }
             return view.query(q, false);
@@ -83,6 +101,7 @@ impl Project {
         let mut h = DefaultHasher::new();
         key.to_string().hash(&mut h);
         self.root.hash(&mut h);
+        self.snapshot.hash(&mut h);
         let prefix = format!("{:016x}-", h.finish());
         let offset = if q["cursor"].is_null() {
             0
@@ -141,7 +160,17 @@ impl Project {
                                     t["kind"].as_str().unwrap(),
                                     ty.map_or(String::new(), |s| format!(": {s}"))
                                 );
-                                items.push(json!({"text":text,"range":t["range"]}))
+                                let input = &self.texts[path];
+                                if let Some(byte) = byte_at(input, line as usize, col as usize)
+                                    && let Some((start, word)) =
+                                        self.files[path].words.iter().find(|(start, id)| {
+                                            (*start..*start + id.len()).contains(&byte)
+                                        })
+                                {
+                                    items.push(
+                                        json!({"text":text,"range":range(input,*start,word.len())}),
+                                    )
+                                }
                             }
                             Some("typeDefinition") => {
                                 if let Some(ty) = ty {

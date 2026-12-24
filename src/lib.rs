@@ -1,4 +1,5 @@
 mod adapter;
+mod config;
 mod http;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -7,6 +8,7 @@ use url::Url;
 
 #[derive(Default, Clone)]
 struct File {
+    router: Vec<(std::ops::Range<usize>, String)>,
     incomplete: bool,
     types: BTreeMap<String, String>,
     implements: Vec<(String, String, usize)>,
@@ -26,6 +28,25 @@ fn scan(f: &mut File, n: Node, s: &str, base: usize, depth: u16) {
     let text = |x: Node| &s[x.byte_range()];
     let field = |key| n.child_by_field_name(key);
     match n.kind() {
+        "object" => {
+            let mut route = None;
+            let mut component = None;
+            for pair in n.named_children(&mut n.walk()) {
+                if let (Some(key), Some(value)) = (
+                    pair.child_by_field_name("key"),
+                    pair.child_by_field_name("value"),
+                ) {
+                    match (text(key), value.kind()) {
+                        ("path", "string") => route = Some(value.byte_range()),
+                        ("component", "identifier") => component = Some(text(value).to_owned()),
+                        _ => {}
+                    }
+                }
+            }
+            if let (Some(span), Some(id)) = (route, component) {
+                f.router.push((base + span.start..base + span.end, id));
+            }
+        }
         "call_expression" => {
             http::call(f, n, s, base);
         }
@@ -174,6 +195,7 @@ fn scan(f: &mut File, n: Node, s: &str, base: usize, depth: u16) {
 }
 #[derive(Clone)]
 pub struct Project {
+    snapshot: u64,
     packages: BTreeMap<String, Value>,
     patterns: Vec<String>,
     binding: Option<(String, u64)>,
@@ -186,6 +208,7 @@ pub struct Project {
 impl Default for Project {
     fn default() -> Self {
         Self {
+            snapshot: 0,
             packages: BTreeMap::new(),
             patterns: vec![],
             binding: None,
@@ -208,6 +231,10 @@ impl Project {
         }
     }
     pub fn put(&mut self, path: &str, s: &str) {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut h = DefaultHasher::new();
+        (path, s).hash(&mut h);
+        self.snapshot = self.snapshot.wrapping_add(h.finish());
         if path == "package.json" {
             let meta: Value = serde_json::from_str(s).unwrap_or_default();
             let w = &meta["workspaces"];
@@ -235,7 +262,7 @@ impl Project {
             return;
         }
         if path == "tsconfig.json" {
-            self.config = serde_json::from_str(s).unwrap_or_default();
+            self.config = config::tsconfig(s);
             return;
         }
         let mut f = File::default();
@@ -452,6 +479,15 @@ impl Project {
         let Some(byte) = byte_at(&self.texts[path], line, col) else {
             return vec![];
         };
+        for (span, id) in &f.router {
+            if span.contains(&byte) {
+                let mut hits = self.resolve(path, id, true, &mut BTreeSet::new());
+                for item in &mut hits {
+                    item["confidence"] = json!("inferred")
+                }
+                return hits;
+            }
+        }
         for (offset, id) in &f.words {
             if (*offset..*offset + id.len()).contains(&byte) {
                 let mut hits = self.resolve(path, id, true, &mut BTreeSet::new());
