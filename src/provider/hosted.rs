@@ -4,10 +4,14 @@ use std::{collections::BTreeMap, hash::BuildHasher, sync::Arc};
 use tree_sitter::{Node, Parser};
 
 struct View<'a> {
+    type_exports: std::collections::BTreeSet<String>,
+    aliases: std::collections::BTreeSet<(bool, String)>,
+    imports: crate::File,
+    exported: Vec<usize>,
     heritage: Vec<(usize, String, bool)>,
     excluded: Vec<usize>,
     overrides: Vec<usize>,
-    text: &'a str,
+    text: Arc<str>,
     rows: Vec<Declaration>,
     gap: bool,
     counts: BTreeMap<String, usize>,
@@ -21,7 +25,7 @@ fn annotation(n: Node, s: &str, key: &str) -> Option<String> {
 }
 impl View<'_> {
     fn span(&self, n: Node, base: usize) -> std::result::Result<Range, Status> {
-        let at = |i| position(self.text, i).map_err(|_| Status::Error);
+        let at = |i| position(&self.text, i).map_err(|_| Status::Error);
         Ok(Range {
             start: at(base + n.start_byte())?,
             end: at(base + n.end_byte())?,
@@ -42,6 +46,63 @@ impl View<'_> {
         if depth > 80 || self.rows.len() >= 2000 {
             self.gap = true;
             return Ok(());
+        }
+        if matches!(
+            n.kind(),
+            "import_specifier" | "export_specifier" | "import_clause"
+        ) {
+            let alias = if n.kind() == "import_clause" {
+                n.named_child(0).filter(|x| x.kind() == "identifier")
+            } else {
+                n.child_by_field_name("alias")
+                    .or_else(|| n.child_by_field_name("name"))
+            };
+            if let Some(id) = alias
+                && n.kind() == "export_specifier"
+                && (n.child(0).is_some_and(|x| x.kind() == "type")
+                    || n.parent()
+                        .and_then(|p| p.parent())
+                        .and_then(|p| p.child(1))
+                        .is_some_and(|x| x.kind() == "type"))
+            {
+                self.type_exports.insert(body[id.byte_range()].into());
+            }
+            if let Some(id) = alias
+                && !self
+                    .aliases
+                    .insert((n.kind() == "export_specifier", body[id.byte_range()].into()))
+            {
+                self.gap = true
+            }
+        }
+        if n.kind() == "export_statement" && n.child(1).is_some_and(|x| x.kind() == "default") {
+            if !self.aliases.insert((true, "default".into())) {
+                self.gap = true
+            }
+            if let Some(name) = n
+                .child_by_field_name("declaration")
+                .and_then(|d| d.child_by_field_name("name"))
+            {
+                self.imports.exports.insert(
+                    "default".into(),
+                    (String::new(), body[name.byte_range()].into()),
+                );
+            }
+        }
+        if n.kind() == "import_clause"
+            && n.parent()
+                .and_then(|p| p.child(1))
+                .is_some_and(|x| x.kind() == "type")
+            && let Some(id) = n.named_child(0).filter(|x| x.kind() == "identifier")
+        {
+            self.imports
+                .type_imports
+                .insert(body[id.byte_range()].into());
+        }
+        if n.kind() == "import_statement"
+            || n.kind() == "export_statement" && n.child_by_field_name("declaration").is_none()
+        {
+            crate::scan(&mut self.imports, n, body, base, 0);
         }
         let kind = match n.kind() {
             "internal_module" => "namespace",
@@ -114,6 +175,11 @@ impl View<'_> {
             let range = self.span(full, base)?;
             let selection = self.span(id, base)?;
             let index = self.rows.len();
+            if full.kind() == "export_statement"
+                && !full.child(1).is_some_and(|x| x.kind() == "default")
+            {
+                self.exported.push(index)
+            }
             if parent.is_none() && !full.parent().is_some_and(|p| p.kind() == "program") {
                 self.excluded.push(index)
             }
@@ -175,13 +241,77 @@ impl View<'_> {
     }
 }
 
+fn parse<'a>(
+    uri: &str,
+    text: Arc<str>,
+    c: &'a Cancellation,
+    s: &Scope,
+) -> std::result::Result<View<'a>, Status> {
+    let mut view = View {
+        type_exports: Default::default(),
+        aliases: Default::default(),
+        imports: crate::File::default(),
+        exported: vec![],
+        heritage: vec![],
+        excluded: vec![],
+        overrides: vec![],
+        text: text.clone(),
+        rows: vec![],
+        gap: false,
+        counts: BTreeMap::new(),
+        cancel: c,
+    };
+    let mut parser = Parser::new();
+    let lang = if uri.ends_with("sx") || uri.ends_with(".js") {
+        tree_sitter_typescript::LANGUAGE_TSX
+    } else {
+        tree_sitter_typescript::LANGUAGE_TYPESCRIPT
+    };
+    parser
+        .set_language(&lang.into())
+        .map_err(|_| Status::Error)?;
+    let module = format!("web:{}:{uri}", s.workspace_id);
+    let mut blocks = vec![];
+    if uri.ends_with(".vue") {
+        let mut rest = &*text;
+        while let Some((_, tag)) = rest.split_once("<script") {
+            let Some((attrs, tail)) = tag.split_once('>') else {
+                view.gap = true;
+                break;
+            };
+            let Some((body, next)) = tail.split_once("</script>") else {
+                view.gap = true;
+                break;
+            };
+            view.gap |= attrs.contains("src=");
+            blocks.push((text.len() - tail.len(), body));
+            rest = next;
+        }
+    } else if matches!(uri.rsplit('.').next(), Some("ts" | "js" | "tsx" | "jsx")) {
+        blocks.push((0, &*text))
+    } else {
+        return Err(Status::Unsupported);
+    }
+    for (base, body) in blocks {
+        let tree = parser.parse(body, None).ok_or(Status::Error)?;
+        view.gap |= tree.root_node().has_error();
+        view.visit(tree.root_node(), body, base, None, &module, 0)?;
+    }
+    Ok(view)
+}
 impl WebProvider {
     fn window<T>(
         &self,
         h: &Handle,
         q: &HostedQuery,
         c: &Cancellation,
-        build: impl FnOnce(View) -> (Vec<T>, Option<String>),
+        relations: bool,
+        build: impl FnOnce(
+            View,
+            &BTreeMap<String, (Document, View)>,
+            &crate::Project,
+            &std::collections::BTreeSet<String>,
+        ) -> (Vec<T>, Option<String>),
     ) -> HostedResult<T> {
         let s = q.scope();
         if c.cancelled() {
@@ -221,12 +351,139 @@ impl WebProvider {
         let cached = self.cache.lock().unwrap().snapshot.take();
         let _lease = match cached {
             Some((_, _, lease)) => lease,
-            None => h.reserve(bytes).map_err(|_| Status::BudgetExceeded)?,
+            None => h
+                .reserve(if relations { cap } else { bytes })
+                .map_err(|_| Status::BudgetExceeded)?,
         };
         let text = &*snap.text;
-        let token = self
-            .cursor_key
-            .hash_one((generation, format!("{s:?}"), text));
+        let mut project = crate::Project::at(root.clone());
+
+        let view = parse(uri, snap.text.clone(), c, s)?;
+        let mut others = BTreeMap::new();
+        let mut snapshots = BTreeMap::new();
+        let mut available =
+            std::collections::BTreeSet::from([project.relative(uri).ok_or(Status::Error)?]);
+        let mut budget = cap - bytes;
+        if relations {
+            let mut files = h.list();
+            files.sort();
+            files.dedup();
+            let mut pending = BTreeMap::new();
+            let mut reads = 0;
+            for other in files {
+                if c.cancelled() {
+                    return Err(Status::Cancelled);
+                }
+                if other == *uri {
+                    continue;
+                }
+                let Some(key) = project.relative(&other) else {
+                    continue;
+                };
+                if key.split('/').any(|part| part == "node_modules") || other.contains(['?', '#']) {
+                    continue;
+                }
+                if key != "tsconfig.json"
+                    && !matches!(
+                        key.rsplit('.').next(),
+                        Some("ts" | "tsx" | "js" | "jsx" | "vue")
+                    )
+                {
+                    continue;
+                }
+                if !available.insert(key.clone()) {
+                    return Err(Status::Error);
+                }
+                pending.insert(key, other);
+            }
+            // Prioritize forward bindings, then spend remaining reads on reverse discovery.
+            let mut queue = std::collections::VecDeque::from(["tsconfig.json".to_owned()]);
+            let mut initial = true;
+            while reads < 128 && budget >= 4096 {
+                if c.cancelled() {
+                    return Err(Status::Cancelled);
+                }
+                if initial && queue.is_empty() {
+                    initial = false;
+                    let current = project.relative(uri).ok_or(Status::Error)?;
+                    for (spec, _) in view.imports.imports.values() {
+                        queue.extend(project.candidates(&current, spec, true, Some(&available)));
+                    }
+                }
+                let Some(key) = queue.pop_front().or_else(|| pending.keys().next().cloned()) else {
+                    break;
+                };
+                let Some(other) = pending.remove(&key) else {
+                    continue;
+                };
+                reads += 1;
+                let Ok(data) = h.read(&s.session_id, &other) else {
+                    continue;
+                };
+                if data.revision != s.revision {
+                    return Err(Status::Stale);
+                }
+                let cost = data.text.len().saturating_mul(16).saturating_add(4096);
+                if cost > budget {
+                    continue;
+                }
+                budget -= cost;
+                if key == "tsconfig.json" {
+                    project.put(&key, &data.text)
+                } else {
+                    let parsed = parse(&other, data.text.clone(), c, s)?;
+                    for spec in parsed
+                        .imports
+                        .exports
+                        .values()
+                        .map(|(spec, _)| spec)
+                        .chain(&parsed.imports.stars)
+                        .chain(
+                            parsed
+                                .imports
+                                .exports
+                                .values()
+                                .filter(|(src, _)| src.is_empty())
+                                .filter_map(|(_, id)| {
+                                    parsed.imports.imports.get(id).map(|(spec, _)| spec)
+                                }),
+                        )
+                        .filter(|s| !s.is_empty())
+                    {
+                        queue.extend(project.candidates(&key, spec, true, Some(&available)));
+                    }
+                    others.insert(
+                        key.clone(),
+                        (
+                            Document {
+                                uri: other.clone(),
+                                version: data.version,
+                            },
+                            parsed,
+                        ),
+                    );
+                }
+                snapshots.insert(
+                    key,
+                    (
+                        Document {
+                            uri: other,
+                            version: data.version,
+                        },
+                        data.text,
+                    ),
+                );
+            }
+        }
+        let stamp = self.cursor_key.hash_one(
+            snapshots
+                .iter()
+                .map(|(k, (d, t))| (k, d.version, t))
+                .collect::<Vec<_>>(),
+        );
+        let token =
+            self.cursor_key
+                .hash_one((generation, format!("{s:?}"), text, stamp, &available));
         let cursor =
             |offset: usize| format!("{}-{offset}", self.cursor_key.hash_one((token, offset)));
         let offset = match q.cursor() {
@@ -237,53 +494,16 @@ impl WebProvider {
                 .filter(|i| cursor(*i) == raw)
                 .ok_or(Status::Stale)?,
         };
-        let mut view = View {
-            heritage: vec![],
-            excluded: vec![],
-            overrides: vec![],
-            text,
-            rows: vec![],
-            gap: false,
-            counts: BTreeMap::new(),
-            cancel: c,
-        };
-        let mut parser = Parser::new();
-        let lang = if uri.ends_with("sx") || uri.ends_with(".js") {
-            tree_sitter_typescript::LANGUAGE_TSX
-        } else {
-            tree_sitter_typescript::LANGUAGE_TYPESCRIPT
-        };
-        parser
-            .set_language(&lang.into())
-            .map_err(|_| Status::Error)?;
-        let module = format!("web:{}:{uri}", s.workspace_id);
-        let mut blocks = vec![];
-        if uri.ends_with(".vue") {
-            let mut rest = text;
-            while let Some((_, tag)) = rest.split_once("<script") {
-                let Some((attrs, tail)) = tag.split_once('>') else {
-                    view.gap = true;
-                    break;
-                };
-                let Some((body, next)) = tail.split_once("</script>") else {
-                    view.gap = true;
-                    break;
-                };
-                view.gap |= attrs.contains("src=");
-                blocks.push((text.len() - tail.len(), body));
-                rest = next;
+        let (items, partial_reason) = build(view, &others, &project, &available);
+        for (d, t) in snapshots.values() {
+            if c.cancelled() {
+                return Err(Status::Cancelled);
             }
-        } else if matches!(uri.rsplit('.').next(), Some("ts" | "js" | "tsx" | "jsx")) {
-            blocks.push((0, text))
-        } else {
-            return Err(Status::Unsupported);
+            let now = h.read(&s.session_id, &d.uri).map_err(|_| Status::Stale)?;
+            if now.version != d.version || now.text != *t || now.revision != s.revision {
+                return Err(Status::Stale);
+            }
         }
-        for (base, body) in blocks {
-            let tree = parser.parse(body, None).ok_or(Status::Error)?;
-            view.gap |= tree.root_node().has_error();
-            view.visit(tree.root_node(), body, base, None, &module, 0)?;
-        }
-        let (items, partial_reason) = build(view);
         if c.cancelled() {
             return Err(Status::Cancelled);
         }
@@ -357,6 +577,9 @@ fn edges(v: View, q: &HostedQuery) -> (Vec<Relation>, Option<String>) {
             continue;
         }
         let source = &v.rows[*index];
+        if v.imports.imports.contains_key(name) {
+            continue;
+        }
         let Some([target]) = roots.get(name).map(Vec::as_slice) else {
             continue;
         };
@@ -384,7 +607,9 @@ fn edges(v: View, q: &HostedQuery) -> (Vec<Relation>, Option<String>) {
 }
 impl HostedProvider for WebProvider {
     fn relations(&self, h: &Handle, q: &HostedQuery, c: &Cancellation) -> HostedResult<Relation> {
-        self.window(h, q, c, |v| edges(v, q))
+        self.window(h, q, c, true, |v, others, p, available| {
+            cross(v, others, p, q, available)
+        })
     }
     fn structure(
         &self,
@@ -392,11 +617,196 @@ impl HostedProvider for WebProvider {
         q: &HostedQuery,
         c: &Cancellation,
     ) -> HostedResult<Declaration> {
-        self.window(h, q, c, |v| {
+        self.window(h, q, c, false, |v, _, _, _| {
             (
                 v.rows.into_iter().filter(|d| visible(d.range, q)).collect(),
                 v.gap.then(|| "syntax or traversal limit".into()),
             )
         })
     }
+}
+fn cross<'a>(
+    view: View<'a>,
+    others: &BTreeMap<String, (Document, View<'a>)>,
+    project: &crate::Project,
+    q: &HostedQuery,
+    available: &std::collections::BTreeSet<String>,
+) -> (Vec<Relation>, Option<String>) {
+    let doc = &q.scope().document;
+    let path = project.relative(&doc.uri).unwrap();
+    let mut modules: BTreeMap<_, _> = others
+        .iter()
+        .map(|(k, (d, v))| (k.as_str(), (d, v)))
+        .collect();
+    modules.insert(&path, (doc, &view));
+
+    let mut result = vec![];
+    for (key, (d, v)) in &modules {
+        if v.gap {
+            continue;
+        }
+        for (i, name, implements) in &v.heritage {
+            if v.excluded.contains(i)
+                || v.rows
+                    .iter()
+                    .any(|r| r.parent_id.is_none() && r.name == *name)
+            {
+                continue;
+            }
+            let Some((spec, id)) = v.imports.imports.get(name) else {
+                continue;
+            };
+            let Some((td, t, b)) =
+                resolve_export(project, &modules, available, key, spec, id, *implements)
+            else {
+                continue;
+            };
+            if *d == td || (*d != doc && td != doc) {
+                continue;
+            }
+            let a = &v.rows[*i];
+            let endpoint = |document: &Document, r: &Declaration| Endpoint {
+                document: document.clone(),
+                symbol_id: r.symbol_id.clone(),
+                selection: r.selection,
+            };
+            let mut pair = |src: &Declaration, dst: &Declaration, forward, reverse| {
+                let (source, target, kind) = if *d == doc {
+                    (endpoint(d, src), endpoint(td, dst), forward)
+                } else {
+                    (endpoint(td, dst), endpoint(d, src), reverse)
+                };
+                if visible(source.selection, q) {
+                    result.push(Relation {
+                        source,
+                        target,
+                        kind,
+                        confidence: Confidence::Exact,
+                    })
+                }
+            };
+            if *implements && b.kind == "interface" {
+                pair(a, b, RelationKind::Implements, RelationKind::ImplementedBy)
+            }
+            if !implements && b.kind == "class" && !v.imports.type_imports.contains(name) {
+                for index in &v.overrides {
+                    let method = &v.rows[*index];
+                    if method.parent_id.as_ref() != Some(&a.symbol_id) || v.excluded.contains(index)
+                    {
+                        continue;
+                    }
+                    let Some(base) = unique_method(t, b, &method.name) else {
+                        continue;
+                    };
+                    if unique_method(v, a, &method.name).is_some()
+                        && method.signature == base.signature
+                        && method.signature.is_some()
+                        && method.return_type.as_deref().is_some_and(primitive)
+                        && method.parameter_types.as_ref().is_some_and(|ps| {
+                            ps.iter().all(|p| p.as_deref().is_some_and(primitive))
+                        })
+                    {
+                        pair(
+                            method,
+                            base,
+                            RelationKind::Override,
+                            RelationKind::OverriddenBy,
+                        )
+                    }
+                }
+            }
+        }
+    }
+    let (mut local, _) = edges(view, q);
+    local.extend(result);
+    (
+        local,
+        Some("Only explicit bindings in the bounded module set are covered".into()),
+    )
+}
+
+type Modules<'a, 'b> = BTreeMap<&'a str, (&'a Document, &'a View<'b>)>;
+fn resolve_export<'a, 'b>(
+    project: &crate::Project,
+    modules: &Modules<'a, 'b>,
+    available: &std::collections::BTreeSet<String>,
+    source: &str,
+    spec: &str,
+    id: &str,
+    type_ok: bool,
+) -> Option<(&'a Document, &'a View<'b>, &'a Declaration)> {
+    let mut path = source;
+    let mut next = spec;
+    let mut name = id;
+    let mut seen = std::collections::BTreeSet::new();
+    for _ in 0..32 {
+        let targets = project.candidates(path, next, true, Some(available));
+        let [target] = targets.as_slice() else {
+            return None;
+        };
+        let (k, (doc, v)) = modules.get_key_value(target.as_str())?;
+        path = k;
+        if (!type_ok && v.type_exports.contains(name)) || v.gap || !seen.insert((path, name)) {
+            return None;
+        }
+        let export = v.imports.exports.get(name);
+        if export.is_some() && v.exported.iter().any(|i| v.rows[*i].name == name) {
+            return None;
+        }
+        if let Some((src, target)) = export {
+            name = target;
+            if !src.is_empty() {
+                next = src;
+                continue;
+            }
+        }
+        let mut matches = v
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(_, d)| d.parent_id.is_none() && d.name == name);
+        if let Some((i, d)) = matches.next() {
+            if matches.next().is_some()
+                || v.excluded.contains(&i)
+                || v.imports.imports.contains_key(name)
+                || (export.is_none() && !v.exported.contains(&i))
+            {
+                return None;
+            }
+            return Some((doc, v, d));
+        }
+        if export.is_some() {
+            if !type_ok && v.imports.type_imports.contains(name) {
+                return None;
+            }
+            let (src, target) = v.imports.imports.get(name)?;
+            next = src;
+            name = target;
+        } else {
+            let [src] = v.imports.stars.as_slice() else {
+                return None;
+            };
+            if name == "default" {
+                return None;
+            }
+            next = src;
+        }
+    }
+    None
+}
+
+fn primitive(s: &str) -> bool {
+    matches!(
+        s,
+        "number" | "string" | "boolean" | "void" | "bigint" | "symbol" | "never"
+    )
+}
+fn unique_method<'a>(v: &'a View, class: &Declaration, name: &str) -> Option<&'a Declaration> {
+    let mut iter = v
+        .rows
+        .iter()
+        .enumerate()
+        .filter(|(_, d)| d.parent_id.as_ref() == Some(&class.symbol_id) && d.name == name);
+    let (i, d) = iter.next()?;
+    (iter.next().is_none() && d.kind == "method" && !v.excluded.contains(&i)).then_some(d)
 }

@@ -1,0 +1,311 @@
+use hyper_lsp_core::{hosted::*, *};
+use hyper_web_lsp::{WebProvider, create_provider};
+use std::sync::Arc;
+fn setup(files: &[(&str, &str)]) -> (WebProvider, Handle) {
+    let docs = files
+        .iter()
+        .map(|(path, text)| (doc(path).uri, Arc::from(*text)))
+        .collect();
+    let host = MemoryHost::new("file:///fixture/", 2_000_000, 7, docs);
+    let p = create_provider(
+        Arc::new(host),
+        serde_json::json!({"rootUri":"file:///fixture/"}),
+    );
+    let h = p.attach("W", serde_json::json!({}), 500_000).unwrap();
+    (p, h)
+}
+fn doc(path: &str) -> Document {
+    Document {
+        uri: format!("file:///fixture/{path}"),
+        version: 1,
+    }
+}
+fn links(v: &Hosted, path: &str) -> Vec<Relation> {
+    let page = v.relations(
+        &v.query(path, doc(path), None, 50),
+        &Cancellation::default(),
+    );
+    assert_eq!(page.status, Status::Partial);
+    assert!(page.reason.is_some_and(|x| !x.is_empty()));
+    page.items
+}
+#[test]
+fn explicit_import() {
+    let (p, h) = setup(&[
+        ("a.ts", "export interface Api {}"),
+        ("b.ts", "export interface Api {}"),
+        (
+            "impl.ts",
+            "import type {Api as I} from './b'; export class Impl implements I {}",
+        ),
+    ]);
+    let v = Hosted::new(&h, "S", &|| 1, Some(&p));
+    let edges = links(&v, "impl.ts");
+    assert_eq!(edges.len(), 1);
+    let declared = v.structure(
+        &v.query("b", doc("b.ts"), None, 10),
+        &Cancellation::default(),
+    );
+    assert_eq!(edges[0].target.document, doc("b.ts"));
+    assert_eq!(edges[0].target.symbol_id, declared.items[0].symbol_id);
+    assert_eq!(edges[0].target.selection, declared.items[0].selection);
+    assert_eq!(edges[0].kind, RelationKind::Implements);
+    assert_eq!(links(&v, "b.ts")[0].kind, RelationKind::ImplementedBy);
+    assert!(links(&v, "a.ts").is_empty());
+}
+const CONFIG: &str = r#"{"compilerOptions":{"paths":{"@/*":["src/*"]}}}"#;
+#[test]
+fn path_alias() {
+    let (p, h) = setup(&[
+        ("tsconfig.json", CONFIG),
+        ("src/i.ts", "export interface I {}"),
+        ("a.ts", "import {I} from '@/i';class A implements I{}"),
+    ]);
+    let v = Hosted::new(&h, "S", &|| 1, Some(&p));
+    assert_eq!(links(&v, "a.ts")[0].target.document, doc("src/i.ts"));
+}
+#[test]
+fn renamed_barrel() {
+    let (p, h) = setup(&[
+        ("tsconfig.json", CONFIG),
+        ("src/i.ts", "export interface I {}"),
+        ("src/m.ts", "export {I as Api} from './i'"),
+        ("src/index.ts", "export * from './m'"),
+        (
+            "a.ts",
+            "import {Api} from '@/index';class A implements Api{}",
+        ),
+    ]);
+    let v = Hosted::new(&h, "S", &|| 1, Some(&p));
+    assert_eq!(links(&v, "src/i.ts")[0].target.document, doc("a.ts"));
+}
+#[test]
+fn override_in_barrel() {
+    let (p, h) = setup(&[
+        ("tsconfig.json", CONFIG),
+        (
+            "src/base.ts",
+            "export class Base { run(x: number): void {} }",
+        ),
+        ("src/index.ts", "export {Base as Parent} from './base'"),
+        (
+            "a.ts",
+            "import {Parent as P} from '@/index'; class A extends P { override run(x: number): void {} }",
+        ),
+    ]);
+    let v = Hosted::new(&h, "S", &|| 1, Some(&p));
+    let f = links(&v, "a.ts");
+    assert_eq!(f.len(), 1);
+    assert_eq!(f[0].kind, RelationKind::Override);
+    assert_eq!(f[0].target.document, doc("src/base.ts"));
+    let rev = links(&v, "src/base.ts");
+    assert_eq!(rev[0].kind, RelationKind::OverriddenBy);
+    assert_eq!(rev[0].source.symbol_id, f[0].target.symbol_id);
+}
+#[test]
+fn conflicting_bindings() {
+    for src in [
+        "import {I} from './b';import {I} from './c';class A implements I{}",
+        "import {I} from '@/api'; class A implements I{}",
+        "import {I} from './missing';class A implements I{}",
+        "import {I} from './barrel';class A implements I{}",
+        "const I=import('./b');class A implements I{}",
+    ] {
+        let (p, h) = setup(&[
+            ("a.ts", src),
+            ("b.ts", "export interface I {}"),
+            ("c.ts", "export interface I {}"),
+            ("barrel.ts", "export {I} from './loop'"),
+            ("loop.ts", "export {I} from './barrel'"),
+            (
+                "tsconfig.json",
+                r#"{"compilerOptions":{"paths":{"@/api":["b","c"]}}}"#,
+            ),
+        ]);
+        let v = Hosted::new(&h, "S", &|| 1, Some(&p));
+        assert!(links(&v, "a.ts").is_empty(), "{src}");
+    }
+}
+#[test]
+fn no_unsafe_override() {
+    for (base, export) in [
+        ("run(x: string): void {}", "export {B} from './b'"),
+        (
+            "run(x: number): void; run(x: number): void {}",
+            "export {B} from './b'",
+        ),
+        ("run(x: number): void {}", "export type {B} from './b'"),
+        ("run(x: number): void {}", "export {type B} from './b'"),
+        ("static run(x: number): void {}", "export {B} from './b'"),
+    ] {
+        let (p, h) = setup(&[
+            ("b.ts", &format!("export class B {{ {base} }}")),
+            ("index.ts", export),
+            (
+                "a.ts",
+                "import {B} from './index';class A extends B {override run(x: number): void {}}",
+            ),
+        ]);
+        let v = Hosted::new(&h, "S", &|| 1, Some(&p));
+        assert!(links(&v, "b.ts").is_empty(), "{base} {export}");
+    }
+}
+#[test]
+fn window_cannot_hide_competing_alias() {
+    let fillers: Vec<_> = (0..130).map(|i| format!("e{i}.ts")).collect();
+    let mut files = vec![
+        ("a.ts", "import {I} from '@/i';class A implements I{}"),
+        ("b.ts", "export interface I{}"),
+        ("z.ts", "export interface I{}"),
+        (
+            "tsconfig.json",
+            r#"{"compilerOptions":{"paths":{"@/i":["b","z"],"@/ok":["b"]}}}"#,
+        ),
+        ("c.ts", "import {I} from '@/ok';class C implements I{}"),
+    ];
+    files.extend(fillers.iter().map(|s| (s.as_str(), "")));
+    let (p, h) = setup(&files);
+    let v = Hosted::new(&h, "S", &|| 1, Some(&p));
+    assert!(links(&v, "a.ts").is_empty());
+    assert_eq!(links(&v, "c.ts").len(), 1);
+}
+#[test]
+fn paging_guards() {
+    let (p, h) = setup(&[
+        ("i.ts", "export interface I{}"),
+        ("a.ts", "import {I} from './i';class A implements I{}"),
+        ("b.ts", "import {I} from './i';class B implements I{}"),
+    ]);
+    let v = Hosted::new(&h, "S", &|| 1, Some(&p));
+    let c = Cancellation::default();
+    let q = v.query("1", doc("i.ts"), None, 1);
+    let a = v.relations(&q, &c);
+    assert_eq!(a.items[0].target.document, doc("a.ts"));
+    let next = a.next_query("2").unwrap();
+    let b = v.relations(&next, &c);
+    assert_eq!(b.items[0].target.document, doc("b.ts"));
+    assert!(!b.has_more());
+    let stop = Cancellation::default();
+    stop.cancel();
+    assert_eq!(v.relations(&next, &stop).status, Status::Cancelled);
+    let mut edit = doc("b.ts");
+    edit.version = 2;
+    p.apply(
+        &h,
+        &[Change::Edit {
+            session: "S".into(),
+            document: edit.clone(),
+            text: "import {I} from './i'; class New implements I{}".into(),
+        }],
+    )
+    .unwrap();
+    assert_eq!(v.relations(&next, &c).status, Status::Stale);
+    assert_eq!(links(&v, "i.ts")[1].target.document, edit);
+    let other = Hosted::new(&h, "T", &|| 1, Some(&p));
+    assert_eq!(links(&other, "i.ts")[1].target.document, doc("b.ts"));
+    let (foreign, handle) = setup(&[("i.ts", "export interface I{}")]);
+    let denied = Hosted::new(&handle, "S", &|| 1, Some(&p));
+    assert_eq!(
+        denied
+            .relations(&denied.query("foreign", doc("i.ts"), None, 1), &c)
+            .status,
+        Status::Error
+    );
+    drop(foreign);
+}
+#[test]
+fn prefer_import_chain() {
+    let fillers: Vec<_> = (0..130).map(|i| format!("e{i}.ts")).collect();
+    let mut files = vec![
+        ("a.ts", "import {I} from '@/barrel';class A implements I{}"),
+        ("src/barrel.ts", "export {I} from './z'"),
+        ("src/z.ts", "export interface I{}"),
+        ("tsconfig.json", CONFIG),
+    ];
+    files.extend(fillers.iter().map(|s| (s.as_str(), "")));
+    let (p, h) = setup(&files);
+    let v = Hosted::new(&h, "S", &|| 1, Some(&p));
+    assert_eq!(links(&v, "a.ts")[0].target.document, doc("src/z.ts"));
+}
+#[test]
+fn split_reexport() {
+    let (p, h) = setup(&[
+        (
+            "a.ts",
+            "import {Api} from './index';class A implements Api {}",
+        ),
+        (
+            "index.ts",
+            "import {I as Local} from './b';export {Local as Api}",
+        ),
+        ("b.ts", "interface I{} export {I}"),
+    ]);
+    let v = Hosted::new(&h, "S", &|| 1, Some(&p));
+    assert_eq!(links(&v, "a.ts")[0].target.document, doc("b.ts"));
+}
+#[test]
+fn local_import_collision() {
+    let (p, h) = setup(&[
+        ("b.ts", "export interface I{}"),
+        (
+            "a.ts",
+            "import {I} from './b'; interface I {} class A implements I {}",
+        ),
+    ]);
+    let v = Hosted::new(&h, "S", &|| 1, Some(&p));
+    assert!(links(&v, "a.ts").is_empty());
+}
+#[test]
+fn named_default_class() {
+    let (p, h) = setup(&[
+        ("b.ts", "export default class Base { run(): void {} }"),
+        (
+            "a.ts",
+            "import Parent from './b';class A extends Parent {override run(): void {}}",
+        ),
+    ]);
+    let v = Hosted::new(&h, "S", &|| 1, Some(&p));
+    assert_eq!(links(&v, "a.ts")[0].target.document, doc("b.ts"));
+}
+#[test]
+fn root_and_visible_guard() {
+    let (p, h) = setup(&[
+        (
+            "src/impl.ts",
+            "import {I} from '../../outside';class A implements I{}",
+        ),
+        ("outside.ts", "export interface I{}"),
+        (
+            "src/valid.ts",
+            "import {I} from '../outside';\nclass X implements I{}",
+        ),
+    ]);
+    let v = Hosted::new(&h, "S", &|| 1, Some(&p));
+    assert!(links(&v, "src/impl.ts").is_empty());
+    let range = Range {
+        start: Position {
+            line: 0,
+            character: 0,
+        },
+        end: Position {
+            line: 1,
+            character: 0,
+        },
+    };
+    assert!(
+        v.relations(
+            &v.query("off", doc("src/valid.ts"), Some(range), 1),
+            &Cancellation::default()
+        )
+        .items
+        .is_empty()
+    );
+    assert_eq!(links(&v, "src/valid.ts").len(), 1);
+    let mut foreign = doc("outside.ts");
+    foreign.uri = "file:///other/outside.ts".into();
+    assert!(
+        v.relations(&v.query("bad", foreign, None, 1), &Cancellation::default())
+            .items
+            .is_empty()
+    );
+}
