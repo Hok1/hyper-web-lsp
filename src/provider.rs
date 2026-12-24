@@ -26,6 +26,7 @@ pub struct RoutePage {
 }
 /// One host and one authorized root per provider instance.
 pub struct WebProvider {
+    shared: Option<shared_web::Binding>,
     cursor_key: RandomState,
     host: Arc<dyn HostServices>,
     root: Option<Url>,
@@ -43,6 +44,7 @@ pub fn create_provider(host: Arc<dyn HostServices>, config: Value) -> WebProvide
                 && u.fragment().is_none()
         });
     WebProvider {
+        shared: None,
         host,
         root,
         attached: Mutex::default(),
@@ -78,7 +80,13 @@ impl LanguageProvider for WebProvider {
         }
     }
     fn attach(&self, workspace: &str, _config: Value, lease_bytes: usize) -> Result<Handle> {
-        if workspace.is_empty() || self.root.is_none() {
+        if self
+            .shared
+            .as_ref()
+            .is_some_and(|b| b.session.handle().workspace != workspace)
+            || workspace.is_empty()
+            || self.root.is_none()
+        {
             return Err(Error::Invalid);
         }
         let mut state = self.attached.lock().unwrap();
@@ -269,7 +277,15 @@ impl WebProvider {
                     .checked_sub(s.text.len().saturating_mul(8).saturating_add(1024))
                     .ok_or(Status::BudgetExceeded)?;
                 // Recheck every host snapshot. Never reuse bindings from another session.
-                if let Some(prev) = prior.as_mut()
+                if let Some(binding) = &self.shared
+                    && !path.ends_with(".json")
+                    && !path.ends_with(".yaml")
+                {
+                    let file = binding.file(uri, c)?;
+                    project.record_input(path, &s.text);
+                    project.files.insert(path.into(), file.into());
+                    project.texts.insert(path.into(), s.text);
+                } else if let Some(prev) = prior.as_mut()
                     && prev.texts.get(path) == Some(&s.text)
                     && let Some(file) = prev.files.remove(path)
                 {
@@ -324,8 +340,13 @@ impl WebProvider {
         if generation != cache.generation {
             return Err(Status::Stale);
         }
-        cache.snapshot = Some((r.session_id.clone(), project, lease));
+        if self.shared.is_none() {
+            cache.snapshot = Some((r.session_id.clone(), project, lease));
+        }
         Ok(result)
     }
 }
 mod hosted;
+
+mod shared_web;
+pub use shared_web::WebAnalysis;

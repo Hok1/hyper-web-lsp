@@ -1,0 +1,345 @@
+use hyper_lsp_core::{hosted::*, shared::Runtime, *};
+use hyper_web_lsp::WebAnalysis;
+use serde_json::json;
+use std::sync::Arc;
+
+const ROOT: &str = "file:///fixture/";
+const URI: &str = "file:///fixture/a.ts";
+fn saved(text: &str) -> Change {
+    Change::Saved {
+        uri: URI.into(),
+        text: text.into(),
+    }
+}
+fn symbols(p: &hyper_web_lsp::WebProvider, h: &Handle, id: &str) -> Page {
+    let r=serde_json::from_value(json!({"contract":"H1","requestId":"q","workspaceId":"W","sessionId":id,"revision":h.revision(),"operation":"workspaceSymbol","query":""})).unwrap();
+    collect(p, h, &r, &Cancellation::default())
+}
+#[test]
+fn shared_entry_points() {
+    let budget = Arc::new(Budget::new(8_000_000));
+    let rt = Runtime::new("W", ROOT, budget.clone()).unwrap();
+    let web = WebAnalysis::install(&rt, ROOT, 2_000_000).unwrap();
+    rt.apply(&[saved("export class Alpha {}")]).unwrap();
+    let a = rt.session("A").unwrap();
+    let b = rt.session("B").unwrap();
+    let p = web.provider(a).unwrap();
+    let q = web.provider(b).unwrap();
+    let h = p.attach("W", json!({}), 1_000_000).unwrap();
+    let k = q.attach("W", json!({}), 1_000_000).unwrap();
+    let first = symbols(&p, &h, "A");
+    assert_eq!(first.items[0].name, "Alpha");
+    let generation = || k.revision();
+    let v = Hosted::new(&k, "B", &generation, Some(&q));
+    let d = Document {
+        uri: URI.into(),
+        version: k.read("B", URI).unwrap().version,
+    };
+    let page = v.structure(&v.query("s", d, None, 20), &Cancellation::default());
+    assert_eq!(page.items[0].selection.start.character, 13);
+    assert_eq!(symbols(&p, &h, "A").items.len(), 1);
+    assert_eq!(web.parses(), 1);
+    p.release(&h, None, "done");
+    q.release(&k, None, "done");
+    assert_eq!(budget.in_use(), 0);
+}
+
+fn connect(rt: &Runtime, web: &WebAnalysis, id: &str) -> (hyper_web_lsp::WebProvider, Handle) {
+    let p = web.provider(rt.session(id).unwrap()).unwrap();
+    let h = p.attach("W", json!({}), 1_000_000).unwrap();
+    (p, h)
+}
+fn edit(session: &str, text: &str) -> Change {
+    Change::Edit {
+        session: session.into(),
+        document: Document {
+            uri: URI.into(),
+            version: 2,
+        },
+        text: text.into(),
+    }
+}
+#[test]
+fn isolated_drafts_and_base() {
+    let rt = Runtime::new("W", ROOT, Arc::new(Budget::new(8_000_000))).unwrap();
+    let web = WebAnalysis::install(&rt, ROOT, 2_000_000).unwrap();
+    let (a, h) = connect(&rt, &web, "A");
+    let (b, k) = connect(&rt, &web, "B");
+    let (clean, l) = connect(&rt, &web, "C");
+    rt.apply(&[
+        saved("class Base{}"),
+        edit("A", "class Left{}"),
+        edit("B", "class Right{}"),
+    ])
+    .unwrap();
+    assert_eq!(symbols(&a, &h, "A").items[0].name, "Left");
+    assert_eq!(symbols(&b, &k, "B").items[0].name, "Right");
+    assert_eq!(symbols(&clean, &l, "C").items[0].name, "Base");
+    assert_eq!(web.parses(), 3);
+    let generation = || h.revision();
+    let va = Hosted::new(&h, "A", &generation, Some(&a));
+    let stale = va.query(
+        "before",
+        Document {
+            uri: URI.into(),
+            version: 2,
+        },
+        None,
+        20,
+    );
+    rt.apply(&[Change::Close {
+        session: "A".into(),
+        uri: URI.into(),
+    }])
+    .unwrap();
+    assert_eq!(
+        va.structure(&stale, &Cancellation::default()).status,
+        Status::Stale
+    );
+    assert_eq!(symbols(&a, &h, "A").items[0].name, "Base");
+    assert_eq!(symbols(&b, &k, "B").items[0].name, "Right");
+    assert_eq!(web.parses(), 3);
+    rt.apply(&[saved("class Base{}")]).unwrap();
+    assert_eq!(symbols(&clean, &l, "C").items[0].name, "Base");
+    assert_eq!(web.parses(), 3);
+    rt.apply(&[saved("class Changed{}")]).unwrap();
+    assert_eq!(symbols(&clean, &l, "C").items[0].name, "Changed");
+    assert_eq!(symbols(&b, &k, "B").items[0].name, "Right");
+    assert_eq!(web.parses(), 4);
+    rt.revoke();
+    assert!(symbols(&a, &h, "A").items.is_empty());
+}
+
+fn put(path: &str, text: &str) -> Change {
+    Change::Saved {
+        uri: format!("{ROOT}{path}"),
+        text: text.into(),
+    }
+}
+#[test]
+fn vue_template_and_js_routes() {
+    let budget = Arc::new(Budget::new(8_000_000));
+    let rt = Runtime::new("W", ROOT, budget.clone()).unwrap();
+    let web = WebAnalysis::install(&rt, ROOT, 2_000_000).unwrap();
+    let js: String = (1..=251).map(|i| format!("fetch('/api/{i}');\n")).collect();
+    rt.apply(&[
+        put("a.js", &js),
+        put(
+            "src/Users.vue",
+            include_str!("../examples/users/src/Users.vue"),
+        ),
+        put(
+            "src/api/user.ts",
+            include_str!("../examples/users/src/api/user.ts"),
+        ),
+        put(
+            "tsconfig.json",
+            include_str!("../examples/users/tsconfig.json"),
+        ),
+    ])
+    .unwrap();
+    let (p, h) = connect(&rt, &web, "A");
+    let uri = format!("{ROOT}src/Users.vue");
+    let doc = Document {
+        uri: uri.clone(),
+        version: h.read("A", &uri).unwrap().version,
+    };
+    let req:Request=serde_json::from_value(json!({"contract":"H1","workspaceId":"W","revision":h.revision(),"sessionId":"A","requestId":"def","operation":"definition","document":doc,"position":{"line":0,"character":27}})).unwrap();
+    let c = Cancellation::default();
+    let t = std::time::Instant::now();
+    let page = collect(&p, &h, &req, &c);
+    let cold = t.elapsed();
+    let item = page.direct(&req).unwrap();
+    assert_eq!(item.uri, format!("{ROOT}src/api/user.ts"));
+    assert_eq!(
+        (item.range.start.character, item.range.end.character),
+        (16, 20)
+    );
+    let count = web.parses();
+    let mut r:Request=serde_json::from_value(json!({"contract":"H1","requestId":"routes","workspaceId":"W","sessionId":"A","revision":h.revision(),"operation":"routes","query":"/api/","limit":200})).unwrap();
+    let first = p.routes_page(&h, &r, &c).unwrap();
+    assert_eq!(first.items.len(), 200);
+    r.cursor = first.next_cursor;
+    let next = p.routes_page(&h, &r, &c).unwrap();
+    assert_eq!(next.items.len(), 51);
+    assert_eq!(next.items[0].path, "/api/201");
+    assert_eq!(next.items[50].path, "/api/251");
+    let generation = || h.revision();
+    let v = Hosted::new(&h, "A", &generation, Some(&p));
+    let result = v.structure(&v.query("s", doc, None, 50), &c);
+    assert!(matches!(result.status, Status::Ok | Status::Partial));
+    let mut samples = vec![];
+    for _ in 0..20 {
+        let t = std::time::Instant::now();
+        assert!(collect(&p, &h, &req, &c).direct(&req).is_some());
+        samples.push(t.elapsed());
+    }
+    samples.sort();
+    assert_eq!(web.parses(), count);
+    eprintln!(
+        "fixture cold={cold:?} warm_p95={:?} peak={} retained={} parses={count}",
+        samples[18],
+        budget.peak(),
+        budget.in_use()
+    );
+    let stop = Cancellation::default();
+    stop.cancel();
+    assert!(matches!(
+        p.routes_page(&h, &r, &stop),
+        Err(Status::Cancelled)
+    ));
+    rt.apply(&[put("a.js", "fetch(base+'/api/x',{method:m})")])
+        .unwrap();
+    assert!(matches!(p.routes_page(&h, &r, &c), Err(Status::Stale)));
+    r.cursor = None;
+    r.revision = h.revision();
+    let partial = p.routes_page(&h, &r, &c).unwrap();
+    assert_eq!(partial.status, Status::Partial);
+    assert_eq!(partial.items[0].method, "ANY");
+    assert_eq!(web.parses(), count + 1);
+    p.release(&h, None, "done");
+    assert_eq!(budget.in_use(), 0);
+}
+
+#[test]
+fn late_invalidation_and_module_binding() {
+    let rt = Runtime::new("W", ROOT, Arc::new(Budget::new(8_000_000))).unwrap();
+    let web = WebAnalysis::install(&rt, ROOT, 2_000_000).unwrap();
+    let other = shared::Analysis {
+        provider: "other".into(),
+        version: 1,
+        config: "same".into(),
+    };
+    rt.install(other.clone(), 1024, |_, _, _| Ok(vec![7]))
+        .unwrap();
+    let a = rt.session("A").unwrap();
+    let p = web.provider(a.clone()).unwrap();
+    let h = p.attach("W", json!({}), 1_000_000).unwrap();
+    let cfg = r#"{"compilerOptions":{"paths":{"@/*":["src/*"]}}}"#;
+    rt.apply(&[put("tsconfig.json",cfg),saved("import {Parent as P} from '@/index'; class A extends P { override run(x: number): void {} }"),put("src/base.ts","export class Base { run(x: number): void {} }"),put("src/index.ts","export {Base as Parent} from './base'"),put("src/other.ts","export class Base { run(x: number): void {} }")]).unwrap();
+    let c = Cancellation::default();
+    let other_view = a.view(&other, URI).unwrap();
+    let old = a.facts(&other_view, &c).unwrap();
+    let generation = || h.revision();
+    let v = Hosted::new(&h, "A", &generation, Some(&p));
+    let query = || {
+        v.query(
+            "q",
+            Document {
+                uri: URI.into(),
+                version: h.read("A", URI).unwrap().version,
+            },
+            None,
+            40,
+        )
+    };
+    let prior = query();
+    let links = v.relations(&prior, &c);
+    assert_eq!(links.status, Status::Partial);
+    assert_eq!(links.items.len(), 1);
+    assert_eq!(links.items[0].kind, RelationKind::Override);
+    assert_eq!(
+        links.items[0].target.document.uri,
+        format!("{ROOT}src/base.ts")
+    );
+    assert_eq!(links.items[0].target.selection.start.character, 20);
+    assert_eq!(web.parses(), 4);
+    rt.invalidate(web.spec(), &[URI]).unwrap();
+    assert_eq!(v.relations(&prior, &c).status, Status::Stale);
+    assert!(Arc::ptr_eq(&old, &a.facts(&other_view, &c).unwrap()));
+    assert_eq!(v.relations(&query(), &c).items.len(), 1);
+    assert_eq!(web.parses(), 5);
+    rt.apply(&[put(
+        "src/base.ts",
+        "export class Base { run(x: number): void; run(x: number): void {} }",
+    )])
+    .unwrap();
+    let ambiguous = v.relations(&query(), &c);
+    assert_eq!(ambiguous.status, Status::Partial);
+    assert!(ambiguous.items.is_empty());
+    assert_eq!(web.parses(), 6);
+    rt.apply(&[put(
+        "src/index.ts",
+        "export {Base as Parent} from './other'",
+    )])
+    .unwrap();
+    assert_eq!(
+        v.relations(&query(), &c).items[0].target.document.uri,
+        format!("{ROOT}src/other.ts")
+    );
+    assert_eq!(web.parses(), 7);
+    rt.apply(&[Change::Renamed {
+        old: format!("{ROOT}src/other.ts"),
+        uri: format!("{ROOT}src/moved.ts"),
+    }])
+    .unwrap();
+    assert!(v.relations(&query(), &c).items.is_empty());
+    rt.apply(&[Change::Deleted {
+        uri: format!("{ROOT}src/moved.ts"),
+    }])
+    .unwrap();
+    assert!(v.relations(&query(), &c).items.is_empty());
+}
+
+#[test]
+fn compact_budget_fails_closed() {
+    let budget = Arc::new(Budget::new(2_000_000));
+    let rt = Runtime::new("W", ROOT, budget.clone()).unwrap();
+    let web = WebAnalysis::install(&rt, ROOT, 8192).unwrap();
+    let (p, h) = connect(&rt, &web, "A");
+    // A small source with many rows can exceed the output allowance.
+    rt.apply(&[saved(&"class A{}\n".repeat(8))]).unwrap();
+    assert_eq!(symbols(&p, &h, "A").status, Status::BudgetExceeded);
+    assert_eq!(budget.in_use(), 0);
+    rt.apply(&[saved("class Single{}")]).unwrap();
+    assert_eq!(symbols(&p, &h, "A").items[0].name, "Single");
+}
+
+#[test]
+fn unsaved_new_file_is_enumerated_only_in_its_own_session() {
+    let rt = Runtime::new("W", ROOT, Arc::new(Budget::new(8_000_000))).unwrap();
+    let web = WebAnalysis::install(&rt, ROOT, 2_000_000).unwrap();
+    let (a, h) = connect(&rt, &web, "A");
+    let (b, k) = connect(&rt, &web, "B");
+    let (clean, l) = connect(&rt, &web, "C");
+    rt.apply(&[edit("A", "class Left{}")]).unwrap();
+    let names = |p: &hyper_web_lsp::WebProvider, h: &Handle, s: &str| {
+        symbols(p, h, s)
+            .items
+            .into_iter()
+            .map(|i| i.name)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names(&a, &h, "A"), ["Left"]);
+    assert!(names(&b, &k, "B").is_empty());
+    assert!(names(&clean, &l, "C").is_empty());
+    rt.apply(&[edit("B", "class Right{}")]).unwrap();
+    assert_eq!(names(&b, &k, "B"), ["Right"]);
+    assert_eq!(names(&a, &h, "A"), ["Left"]);
+    assert_eq!(web.parses(), 2);
+    rt.apply(&[saved("class Left{}")]).unwrap();
+    assert_eq!(names(&clean, &l, "C"), ["Left"]);
+    assert_eq!(names(&b, &k, "B"), ["Right"]);
+    assert_eq!(names(&a, &h, "A"), ["Left"]);
+    assert_eq!(web.parses(), 3);
+    rt.apply(&[Change::Close {
+        session: "B".into(),
+        uri: URI.into(),
+    }])
+    .unwrap();
+    assert_eq!(names(&b, &k, "B"), ["Left"]);
+    assert_eq!(web.parses(), 3);
+    assert!(
+        rt.apply(&[Change::Edit {
+            session: "A".into(),
+            document: Document {
+                uri: "file:///other/x.ts".into(),
+                version: 2
+            },
+            text: "class Outside{}".into()
+        }])
+        .is_err()
+    );
+    assert_eq!(names(&a, &h, "A"), ["Left"]);
+    assert!(h.read("B", URI).is_err());
+}

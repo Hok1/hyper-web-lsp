@@ -1,0 +1,156 @@
+//! File-local facts only. Module resolution always uses the current session.
+use super::{WebProvider, create_provider, hosted};
+use hyper_lsp_core::{
+    shared::{Analysis, Facts, Runtime, Session},
+    *,
+};
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
+
+pub struct WebAnalysis {
+    spec: Analysis,
+    scope: String,
+    root: String,
+    parses: Arc<AtomicUsize>,
+}
+pub(super) struct Binding {
+    pub session: Arc<Session>,
+    spec: Analysis,
+}
+
+impl WebAnalysis {
+    /// Install once in a trusted runtime. Reinstalling invalidates previous Web facts.
+    pub fn install(rt: &Runtime, root: &str, working_bytes: usize) -> Result<Self> {
+        let scope = rt.scope().to_owned();
+        let url = url::Url::parse(root).map_err(|_| Error::Invalid)?;
+        if url.as_str() != root
+            || url.cannot_be_a_base()
+            || !root.ends_with('/')
+            || url.query().is_some()
+            || url.fragment().is_some()
+        {
+            return Err(Error::Invalid);
+        }
+        let spec = Analysis {
+            provider: "web".into(),
+            version: 1,
+            config: serde_json::json!([scope, root, "ts-tsx-vue"]).to_string(),
+        };
+        let parses = Arc::new(AtomicUsize::default());
+        let counter = parses.clone();
+        let workspace = scope.clone();
+        rt.install(spec.clone(), working_bytes, move |uri, text, c| {
+            if crate::Project::at(url.clone()).relative(uri).is_none() {
+                return Err(Error::Denied);
+            }
+            let scratch = text.len().saturating_mul(16).saturating_add(4096);
+            let limit = working_bytes
+                .checked_sub(scratch)
+                .ok_or(Error::BudgetExceeded)?;
+            let mut file = crate::File::default();
+            let view = hosted::parse(uri, text.into(), c, &workspace, Some((&mut file, &counter)))
+                .map_err(|e| match e {
+                    Status::Cancelled => Error::Cancelled,
+                    _ => Error::Invalid,
+                })?;
+            if c.cancelled() {
+                return Err(Error::Cancelled);
+            }
+            let mut output = BoundedOutput {
+                data: Vec::new(),
+                limit,
+            };
+            serde_json::to_writer(&mut output, &(&file, &view)).map_err(|e| {
+                if e.is_io() {
+                    Error::BudgetExceeded
+                } else {
+                    Error::Invalid
+                }
+            })?;
+            output.data.shrink_to_fit();
+            Ok(output.data)
+        })?;
+        Ok(Self {
+            spec,
+            scope,
+            root: root.into(),
+            parses,
+        })
+    }
+    pub fn spec(&self) -> &Analysis {
+        &self.spec
+    }
+    /// Actual tree-sitter calls. A Vue file may contain multiple script or template fragments.
+    pub fn parses(&self) -> usize {
+        self.parses.load(Ordering::Relaxed)
+    }
+    pub fn provider(&self, session: Arc<Session>) -> Result<WebProvider> {
+        if session.handle().workspace != self.scope {
+            return Err(Error::Denied);
+        }
+        let mut provider =
+            create_provider(session.clone(), serde_json::json!({"rootUri":self.root}));
+        provider.shared = Some(Binding {
+            session,
+            spec: self.spec.clone(),
+        });
+        Ok(provider)
+    }
+}
+
+impl Binding {
+    fn facts(&self, uri: &str, c: &Cancellation) -> std::result::Result<Arc<Facts>, Status> {
+        self.session
+            .view(&self.spec, uri)
+            .and_then(|view| self.session.facts(&view, c))
+            .map_err(|err| match err {
+                Error::BudgetExceeded => Status::BudgetExceeded,
+                Error::Cancelled => Status::Cancelled,
+                Error::Stale | Error::Missing | Error::Denied => Status::Stale,
+                _ => Status::Error,
+            })
+    }
+    pub fn file(&self, uri: &str, c: &Cancellation) -> std::result::Result<crate::File, Status> {
+        let data = self.facts(uri, c)?;
+        let (file, _): (crate::File, serde::de::IgnoredAny) =
+            serde_json::from_slice(data.as_slice()).map_err(|_| Status::Error)?;
+        Ok(file)
+    }
+    pub fn view(
+        &self,
+        uri: &str,
+        c: &Cancellation,
+    ) -> std::result::Result<hosted::View<'static>, Status> {
+        let data = self.facts(uri, c)?;
+        let (_, view): (serde::de::IgnoredAny, hosted::View) =
+            serde_json::from_slice(data.as_slice()).map_err(|_| Status::Error)?;
+        Ok(view)
+    }
+}
+
+// Do not allocate an unbounded encoded result before checking the lease.
+struct BoundedOutput {
+    data: Vec<u8>,
+    limit: usize,
+}
+impl std::io::Write for BoundedOutput {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let size = self.data.len().saturating_add(buf.len());
+        if size > self.limit {
+            return Err(std::io::ErrorKind::WriteZero.into());
+        }
+        if size > self.data.capacity() {
+            let target = size.saturating_mul(2).max(256).min(self.limit);
+            self.data
+                .try_reserve_exact(target - self.data.len())
+                .map_err(std::io::Error::other)?;
+        }
+        self.data.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}

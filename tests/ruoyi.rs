@@ -83,7 +83,7 @@ fn classify(hits: &[Value], direct: bool, expected: &Value) -> &'static str {
 fn real_navigation() {
     let root = Url::from_directory_path(fs::canonicalize(ROOT).unwrap()).unwrap();
     let mut project = Project::at(root.clone());
-    let docs = FILES
+    let docs: std::collections::BTreeMap<String, Arc<str>> = FILES
         .into_iter()
         .map(|path| {
             let text = fs::read_to_string(format!("{ROOT}/{path}")).unwrap();
@@ -91,6 +91,17 @@ fn real_navigation() {
             (root.join(path).unwrap().to_string(), Arc::from(text))
         })
         .collect();
+    let budget = Arc::new(hyper_lsp_core::Budget::new(8_000_000));
+    let runtime =
+        hyper_lsp_core::shared::Runtime::new("W1", root.as_str(), budget.clone()).unwrap();
+    let web = hyper_web_lsp::WebAnalysis::install(&runtime, root.as_str(), 2_000_000).unwrap();
+    runtime
+        .apply(&[hyper_lsp_core::Change::Rescan {
+            files: docs.clone(),
+        }])
+        .unwrap();
+    let shared = web.provider(runtime.session("S1").unwrap()).unwrap();
+    let handle = shared.attach("W1", json!({}), 2_000_000).unwrap();
     let provider = create_provider(
         Arc::new(MemoryHost::new(root.as_str(), 4_000_000, 7, docs)),
         json!({"rootUri":root.as_str()}),
@@ -127,10 +138,30 @@ fn real_navigation() {
     fs::create_dir_all(dir).unwrap();
     let file = dir.join(format!("case-{}.json", std::process::id()));
     let mut report = vec![];
+    let mut initial = 0;
     for (i, q) in queries.iter().enumerate() {
         let r: Request = serde_json::from_value(q.clone()).unwrap();
         let raw = project.query(q, false);
         let core = collect(&provider, &h, &r, &Cancellation::default());
+        let mut current = r.clone();
+        current.revision = handle.revision();
+        let cached = collect(&shared, &handle, &current, &Cancellation::default());
+        assert_eq!(cached.status, core.status);
+        assert_eq!(cached.complete, core.complete);
+        assert_eq!(
+            serde_json::to_value(&cached.items).unwrap(),
+            serde_json::to_value(&core.items).unwrap()
+        );
+        if i < expected.len() {
+            assert!(cached.direct(&current).is_some());
+        } else {
+            assert!(cached.items.is_empty() && cached.reason.is_some());
+        }
+        if i == 0 {
+            initial = web.parses();
+            assert!(initial > 0)
+        }
+        assert_eq!(web.parses(), initial);
         fs::write(&file, q.to_string()).unwrap();
         let out = cli()
             .args(["query", "--root", ROOT, "--json", "--request"])
@@ -167,6 +198,16 @@ fn real_navigation() {
         }
         report.push(scores);
     }
+    eprintln!(
+        "ruoyi positive={} negative={} parses={} peak={} retained={}",
+        expected.len(),
+        queries.len() - expected.len(),
+        initial,
+        budget.peak(),
+        budget.in_use()
+    );
+    shared.release(&handle, None, "done");
+    assert_eq!(budget.in_use(), 0);
     fs::remove_file(file).unwrap();
     fs::write(
         dir.join("navigation.json"),

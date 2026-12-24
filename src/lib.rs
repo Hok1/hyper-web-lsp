@@ -8,8 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use tree_sitter::{Node, Parser};
 use url::Url;
 
-#[cfg_attr(feature = "persistent", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Default, Clone)]
+#[derive(serde::Serialize, serde::Deserialize, Default, Clone)]
 struct File {
     scopes: BTreeMap<usize, std::ops::Range<usize>>,
     router: Vec<(std::ops::Range<usize>, String)>,
@@ -313,20 +312,7 @@ impl Project {
                     parse(s.len() - rest.len(), body)
                 }
             }
-            if let Some((_, rest)) = s.split_once("<template")
-                && let Some((body, _)) = rest.rsplit_once("</template>")
-            {
-                static EXPRESSIONS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(
-                    || {
-                        regex::Regex::new(r#"(?s)\{\{(.*?)\}\}|(?:@|:|v-)[\w.:_-]+\s*=\s*(?:"([^"]*)"|'([^']*)')|</?([A-Z][\w$]*)\b"#).unwrap()
-                    },
-                );
-                for caps in EXPRESSIONS.captures_iter(body) {
-                    if let Some(expr) = caps.iter().skip(1).flatten().next() {
-                        parse(s.len() - rest.len() + expr.start(), expr.as_str())
-                    }
-                }
-            }
+            scan_template(s, parse);
         } else {
             parse(0, s)
         }
@@ -595,10 +581,25 @@ fn byte_at(s: &str, line: usize, col: usize) -> Option<usize> {
 }
 
 mod provider;
-pub use provider::{RoutePage, WebProvider, create_provider};
+pub use provider::{RoutePage, WebAnalysis, WebProvider, create_provider};
 
 #[derive(Default)]
 struct Resolution {
     seen: BTreeSet<(String, String, bool)>,
     incomplete: bool,
+}
+
+fn scan_template(s: &str, mut parse: impl FnMut(usize, &str)) {
+    if let Some((_, rest)) = s.split_once("<template")
+        && let Some((body, _)) = rest.rsplit_once("</template>")
+    {
+        static EXPRESSIONS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::Regex::new(r#"(?s)\{\{(.*?)\}\}|(?:@|:|v-)[\w.:_-]+\s*=\s*(?:"([^"]*)"|'([^']*)')|</?([A-Z][\w$]*)\b"#).unwrap()
+        });
+        for caps in EXPRESSIONS.captures_iter(body) {
+            if let Some(expr) = caps.iter().skip(1).flatten().next() {
+                parse(s.len() - rest.len() + expr.start(), expr.as_str())
+            }
+        }
+    }
 }

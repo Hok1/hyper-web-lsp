@@ -3,7 +3,8 @@ use hyper_lsp_core::{hosted::*, *};
 use std::{collections::BTreeMap, hash::BuildHasher, sync::Arc};
 use tree_sitter::{Node, Parser};
 
-struct View<'a> {
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(super) struct View<'a> {
     type_exports: std::collections::BTreeSet<String>,
     aliases: std::collections::BTreeSet<(bool, String)>,
     imports: crate::File,
@@ -11,11 +12,15 @@ struct View<'a> {
     heritage: Vec<(usize, String, bool)>,
     excluded: Vec<usize>,
     overrides: Vec<usize>,
+    #[serde(skip)]
     text: Arc<str>,
+    #[serde(with = "rows")]
     rows: Vec<Declaration>,
     gap: bool,
+    #[serde(skip)]
     counts: BTreeMap<String, usize>,
-    cancel: &'a Cancellation,
+    #[serde(skip)]
+    cancel: Option<&'a Cancellation>,
 }
 fn annotation(n: Node, s: &str, key: &str) -> Option<String> {
     let value = s[n.child_by_field_name(key)?.byte_range()]
@@ -40,7 +45,7 @@ impl View<'_> {
         module: &str,
         depth: u8,
     ) -> std::result::Result<(), Status> {
-        if self.cancel.cancelled() {
+        if self.cancel.is_some_and(Cancellation::cancelled) {
             return Err(Status::Cancelled);
         }
         if depth > 80 || self.rows.len() >= 2000 {
@@ -241,11 +246,12 @@ impl View<'_> {
     }
 }
 
-fn parse<'a>(
+pub(super) fn parse<'a>(
     uri: &str,
     text: Arc<str>,
     c: &'a Cancellation,
-    s: &Scope,
+    workspace: &str,
+    mut shared: Option<(&mut crate::File, &std::sync::atomic::AtomicUsize)>,
 ) -> std::result::Result<View<'a>, Status> {
     let mut view = View {
         type_exports: Default::default(),
@@ -259,7 +265,7 @@ fn parse<'a>(
         rows: vec![],
         gap: false,
         counts: BTreeMap::new(),
-        cancel: c,
+        cancel: Some(c),
     };
     let mut parser = Parser::new();
     let lang = if uri.ends_with("sx") || uri.ends_with(".js") {
@@ -270,7 +276,7 @@ fn parse<'a>(
     parser
         .set_language(&lang.into())
         .map_err(|_| Status::Error)?;
-    let module = format!("web:{}:{uri}", s.workspace_id);
+    let module = format!("web:{workspace}:{uri}");
     let mut blocks = vec![];
     if uri.ends_with(".vue") {
         let mut rest = &*text;
@@ -293,9 +299,33 @@ fn parse<'a>(
         return Err(Status::Unsupported);
     }
     for (base, body) in blocks {
+        if c.cancelled() {
+            return Err(Status::Cancelled);
+        }
+        if let Some((_, counter)) = &shared {
+            counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         let tree = parser.parse(body, None).ok_or(Status::Error)?;
+        if let Some((file, _)) = &mut shared {
+            file.incomplete |= tree.root_node().has_error();
+            crate::scan(file, tree.root_node(), body, base, 0);
+        }
         view.gap |= tree.root_node().has_error();
         view.visit(tree.root_node(), body, base, None, &module, 0)?;
+    }
+    if uri.ends_with(".vue")
+        && let Some((file, counter)) = shared
+    {
+        crate::scan_template(&text, |base, expr| {
+            if c.cancelled() {
+                return;
+            }
+            counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if let Some(tree) = parser.parse(expr, None) {
+                file.incomplete |= tree.root_node().has_error();
+                crate::scan(file, tree.root_node(), expr, base, 0);
+            }
+        });
     }
     Ok(view)
 }
@@ -358,7 +388,11 @@ impl WebProvider {
         let text = &*snap.text;
         let mut project = crate::Project::at(root.clone());
 
-        let view = parse(uri, snap.text.clone(), c, s)?;
+        let load = |key: &str, source: Arc<str>| match &self.shared {
+            Some(b) => b.view(key, c),
+            None => parse(key, source, c, &s.workspace_id, None),
+        };
+        let view = load(uri, snap.text.clone())?;
         let mut others = BTreeMap::new();
         let mut snapshots = BTreeMap::new();
         let mut available =
@@ -431,7 +465,7 @@ impl WebProvider {
                 if key == "tsconfig.json" {
                     project.put(&key, &data.text)
                 } else {
-                    let parsed = parse(&other, data.text.clone(), c, s)?;
+                    let parsed = load(&other, data.text.clone())?;
                     for spec in parsed
                         .imports
                         .exports
@@ -809,4 +843,36 @@ fn unique_method<'a>(v: &'a View, class: &Declaration, name: &str) -> Option<&'a
         .filter(|(_, d)| d.parent_id.as_ref() == Some(&class.symbol_id) && d.name == name);
     let (i, d) = iter.next()?;
     (iter.next().is_none() && d.kind == "method" && !v.excluded.contains(&i)).then_some(d)
+}
+// Core declarations have no wire representation. Keep this codec private to Web.
+mod rows {
+    use hyper_lsp_core::{Range, hosted::Declaration};
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(remote = "Declaration")]
+    struct Row {
+        symbol_id: String,
+        parent_id: Option<String>,
+        name: String,
+        kind: String,
+        range: Range,
+        selection: Range,
+        signature: Option<String>,
+        parameter_types: Option<Vec<Option<String>>>,
+        return_type: Option<String>,
+    }
+    #[derive(Serialize)]
+    struct Ref<'a>(#[serde(with = "Row")] &'a Declaration);
+    #[derive(Deserialize)]
+    struct Owned(#[serde(with = "Row")] Declaration);
+    pub fn serialize<S: Serializer>(rows: &[Declaration], s: S) -> Result<S::Ok, S::Error> {
+        s.collect_seq(rows.iter().map(Ref))
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Declaration>, D::Error> {
+        Ok(Vec::<Owned>::deserialize(d)?
+            .into_iter()
+            .map(|r| r.0)
+            .collect())
+    }
 }
