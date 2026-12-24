@@ -156,6 +156,25 @@ impl WebProvider {
         }
         uris.sort_unstable();
         uris.dedup();
+        let mut declarations = std::collections::BTreeMap::new();
+        let mut read =
+            |project: &mut Project, path: &str, uri: &str| -> std::result::Result<(), Status> {
+                if c.cancelled() {
+                    return Err(Status::Cancelled);
+                }
+                let s = h.read(&r.session_id, uri).map_err(|_| Status::Error)?;
+                if c.cancelled() {
+                    return Err(Status::Cancelled);
+                }
+                if s.revision != r.revision {
+                    return Err(Status::Stale);
+                }
+                left = left
+                    .checked_sub(s.text.len().saturating_mul(8).saturating_add(1024))
+                    .ok_or(Status::BudgetExceeded)?;
+                project.put(path, &s.text);
+                Ok(())
+            };
         for uri in uris {
             if c.cancelled() {
                 return Err(Status::Cancelled);
@@ -172,17 +191,17 @@ impl WebProvider {
             {
                 continue;
             }
-            let s = h.read(&r.session_id, &uri).map_err(|_| Status::Error)?;
-            if c.cancelled() {
-                return Err(Status::Cancelled);
+            if path.ends_with(".d.ts") && !r.document.as_ref().is_some_and(|doc| doc.uri == uri) {
+                declarations.insert(path, uri);
+                continue;
             }
-            if s.revision != r.revision {
-                return Err(Status::Stale);
+            read(&mut project, &path, &uri)?;
+        }
+        if !declarations.is_empty() {
+            let available = declarations.keys().cloned().collect();
+            for path in project.needed_declarations(&available) {
+                read(&mut project, &path, &declarations[&path])?
             }
-            left = left
-                .checked_sub(s.text.len().saturating_mul(8).saturating_add(1024))
-                .ok_or(Status::BudgetExceeded)?;
-            project.put(&path, &s.text);
         }
         Ok(project.query_checked(
             &serde_json::to_value(r).map_err(|_| Status::Error)?,

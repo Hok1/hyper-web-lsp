@@ -120,3 +120,56 @@ fn typed_route() {
     assert!(endpoint.compatible(&facts[0]));
     assert_eq!(serde_json::to_value(&facts[0]).unwrap(), src["routes"][1]);
 }
+#[test]
+fn react_in_core_lease() {
+    let host = MemoryHost::new(
+        "file:///fixture/",
+        50000,
+        7,
+        [
+            (
+                "file:///fixture/app.tsx".into(),
+                "import Button from './button'; const a=<Button/>".into(),
+            ),
+            (
+                "file:///fixture/button.tsx".into(),
+                "export default function Button(){return <div/>}".into(),
+            ),
+            (
+                "file:///fixture/unused.d.ts".into(),
+                " ".repeat(10000).into(),
+            ),
+        ]
+        .into(),
+    );
+    let p = create_provider(Arc::new(host), json!({"rootUri":"file:///fixture/"}));
+    let h = p.attach("W1", json!({}), 12000).unwrap();
+    let mut r = request();
+    r.document.as_mut().unwrap().uri = "file:///fixture/app.tsx".into();
+    r.position.as_mut().unwrap().character = 42;
+    let token = Cancellation::default();
+    let page = collect(&p, &h, &r, &token);
+    assert_eq!(page.status, Status::Ok);
+    assert_eq!(page.direct(&r).unwrap().uri, "file:///fixture/button.tsx");
+    let doc = Document {
+        uri: r.document.as_ref().unwrap().uri.clone(),
+        version: 2,
+    };
+    let changed = p
+        .apply(
+            &h,
+            &[Change::Edit {
+                session: "S1".into(),
+                document: doc.clone(),
+                text: "const a=<Missing/>".into(),
+            }],
+        )
+        .unwrap();
+    r.revision = changed.revision;
+    assert_eq!(collect(&p, &h, &r, &token).status, Status::Stale);
+    r.session_id = "S2".into();
+    assert!(collect(&p, &h, &r, &token).direct(&r).is_some());
+    r.session_id = "S1".into();
+    r.document = Some(doc);
+    assert!(collect(&p, &h, &r, &token).items.is_empty());
+}
