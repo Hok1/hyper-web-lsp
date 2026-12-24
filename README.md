@@ -1,6 +1,6 @@
 # hyper-web-lsp
 
-Rust 编写的离线 Web 导航原型，提供 `hyper_web_lsp` 库与 `hyper-web-lsp` 命令。当前版本 0.1.1。输入仅限可信宿主提供的快照，或用户明确指定的本地工程根。分析不启动项目脚本、包管理器或网络请求。
+Rust 编写的离线 Web 导航原型，提供 `hyper_web_lsp` 库与 `hyper-web-lsp` 命令。当前版本 0.1.2。输入仅限可信宿主提供的快照，或用户明确指定的本地工程根。分析不启动项目脚本、包管理器或网络请求。
 
 ## 构建与运行
 
@@ -44,7 +44,7 @@ cargo test --offline --locked --test process stdio_vue
 
 [RuoYi 四入口复核表和 HTTP 双向夹具](docs/g2/README.md)包含 23 个真实导航位置、2 个未挂载依赖负例及 17 对静态路由。
 
-已固定 [Core 0.1.1](docs/CORE_REVISION) 的 `c858cb3d92c7a27d12889955dde39d75f1a446bd`，default-features=false。H1 仍为草案。共享 Runtime 和部署说明见 [持久化回执](docs/persisted-web.md)。
+已固定 [Core 0.1.2](docs/CORE_REVISION) 的 `ed86aef4d103926b6fc4e886313b61a19bd41fe3`，default-features=false。H1 仍为草案。跨文件关系与升级前实测见 [候选回执](docs/relations-candidate.md)。共享 Runtime 和部署说明见 [持久化回执](docs/persisted-web.md)。
 
 ### 嵌入式接入
 

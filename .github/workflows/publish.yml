@@ -50,8 +50,8 @@ jobs:
           set -euo pipefail
           python -B scripts/publication.py "$TAG" "$CHECKS" "$CANDIDATES" "$SELECTION"
           (cd release && sha256sum -c SHA256SUMS)
-          test "$(gh api repos/Hok1/hyper-lsp-core/releases/tags/v0.1.1 --jq '.draft')" = false
-          test "$(gh api repos/Hok1/hyper-lsp-core/commits/v0.1.1 --jq .sha)" = "$(jq -r .sdk_pin release/manifest.json)"
+          test "$(gh api repos/Hok1/hyper-lsp-core/releases/tags/v0.1.2 --jq '.draft')" = false
+          test "$(gh api repos/Hok1/hyper-lsp-core/commits/v0.1.2 --jq .sha)" = "$(jq -r .sdk_pin release/manifest.json)"
       - uses: actions/attest-build-provenance@v2
         with:
           subject-path: release/*
