@@ -636,3 +636,64 @@ fn reopened_config_rebinds_without_reusing_old_edges() {
     }
     std::fs::remove_dir_all(path).unwrap();
 }
+
+#[test]
+fn ruoyi_routes_before_typescript_barrel_navigation() {
+    let rt = Runtime::new("W", ROOT, Arc::new(Budget::new(8_000_000))).unwrap();
+    let web = WebAnalysis::install(&rt, ROOT, 2_000_000).unwrap();
+    rt.apply(&[
+        saved("import {users as load} from './index';\nload({})"),
+        put(
+            "index.ts",
+            "export {listUser as users} from '@/api/system/user'",
+        ),
+        put(
+            "tsconfig.json",
+            include_str!("fixtures/ruoyi/tsconfig.json"),
+        ),
+        put(
+            "src/api/system/user.js",
+            include_str!("fixtures/ruoyi/src/api/system/user.js"),
+        ),
+    ])
+    .unwrap();
+    let (p, h) = connect(&rt, &web, "A");
+    let c = Cancellation::default();
+    let routes = p
+        .routes_page(&h, &route_request(&h, "/system/user/list"), &c)
+        .unwrap();
+    assert!(
+        routes
+            .items
+            .iter()
+            .any(|r| r.path == "/system/user/list" && r.method == "GET")
+    );
+    let query = || {
+        let req: Request=serde_json::from_value(json!({"contract":"H1","workspaceId":"W","revision":h.revision(),"sessionId":"A","requestId":"def","operation":"definition","document":{"uri":URI,"version":1},"position":{"line":1,"character":2}})).unwrap();
+        collect(&p, &h, &req, &c)
+    };
+    let found = query();
+    assert_eq!(found.items.len(), 1);
+    let hit = &found.items[0];
+    assert_eq!(hit.uri, format!("{ROOT}src/api/system/user.js"));
+    assert_eq!(
+        (
+            hit.range.start.line,
+            hit.range.start.character,
+            hit.range.end.character
+        ),
+        (4, 16, 24)
+    );
+    let before = web.parses();
+    assert_eq!(query().items.len(), 1);
+    assert_eq!(before, web.parses());
+    rt.apply(&[put(
+        "index.ts",
+        "export {listUser as users} from './missing'",
+    )])
+    .unwrap();
+    let missing = query();
+    assert!(missing.items.is_empty());
+    assert_eq!(missing.status, Status::Partial);
+    assert_eq!(web.parses(), before + 1);
+}
