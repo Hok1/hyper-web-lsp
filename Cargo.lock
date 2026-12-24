@@ -124,6 +124,7 @@ dependencies = [
  "hyper-lsp-core",
  "percent-encoding",
  "regex",
+ "serde",
  "serde_json",
  "tree-sitter",
  "tree-sitter-typescript",

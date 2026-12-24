@@ -1,11 +1,14 @@
 mod adapter;
 mod config;
 mod http;
+#[cfg(feature = "persistent")]
+pub mod storage;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use tree_sitter::{Node, Parser};
 use url::Url;
 
+#[cfg_attr(feature = "persistent", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Default, Clone)]
 struct File {
     router: Vec<(std::ops::Range<usize>, String)>,

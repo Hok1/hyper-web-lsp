@@ -42,14 +42,34 @@ function Invoke-Frame($method,$params,$id){
  (-join $chars)|ConvertFrom-Json
 }
 $results=@()
-$base=([uri]($root+'\')).AbsoluteUri
+$parent=$root
+$env:HYPER_WEB_CACHE_DIR=Join-Path $parent 'cache'
 foreach($n in 1000,10000){
+ foreach($round in 1..3){
+ $root=Join-Path $parent "$n-$round"
+ New-Item -ItemType Directory $root | Out-Null
+ $base=([uri]($root+'\')).AbsoluteUri
  for($i=0;$i -lt $n;$i++){
  [IO.File]::WriteAllText("$root\f$i.ts","export function user$i(){return fetch('/users/$i')} user$i()")
  }
- foreach($round in 1..3){
- $index=& $exe index --root $root --json | ConvertFrom-Json
- if($index.files -ne $n){throw 'index count'}
+ $si=[Diagnostics.ProcessStartInfo]::new($exe)
+ foreach($arg in 'index','--json','--root',$root){$si.ArgumentList.Add($arg)}
+ $si.UseShellExecute=$false
+ $si.RedirectStandardOutput=$true
+ $si.CreateNoWindow=$true
+ $cold=[Diagnostics.Process]::Start($si)
+ $monitor=[WorkingSetSampler]::new()
+ $monitor.Start($cold.Handle)
+ $index=$cold.StandardOutput.ReadToEnd()|ConvertFrom-Json
+ $cold.WaitForExit()
+ $monitor.End()
+ $cold.Dispose()
+ if($index.parsed -ne $n -or !$index.persistent){throw "cold index failed $index"}
+ $hot=& $exe index --root $root --json | ConvertFrom-Json
+ if($hot.reused -ne $n){throw "reuse failed $hot"}
+ [IO.File]::WriteAllText("$root\f1.ts","export function changed(){}")
+ $edit=& $exe index --root $root --json | ConvertFrom-Json
+ if($edit.parsed -ne 1 -or $edit.reused -ne ($n-1)){throw 'edit count'}
  $start=[Diagnostics.ProcessStartInfo]::new($exe,'--stdio')
  $start.UseShellExecute=$false
  $start.RedirectStandardOutput=$true
@@ -80,9 +100,11 @@ foreach($n in 1000,10000){
  $sampler.End()
  $sizes=@($sampler.samples | ForEach-Object {$_[1]} | Sort-Object)
  if(!$sizes.Count){throw 'no samples'}
- $results+=@{files=$n;round=$round;indexUs=$index.elapsedMicros;restartMs=$restart;definitionMs=$times;p95Ms=($times|Sort-Object)[94];peakBytes=$sizes[-1];medianBytes=$sizes[[math]::Floor($sizes.Count/2)];samples=$sampler.samples}
+ $results+=@{files=$n;round=$round;cold=$index;hot=$hot;edit=$edit;coldSamples=$monitor.samples;coldPeak=($monitor.samples|ForEach-Object {$_[1]}|Measure-Object -Maximum).Maximum;indexUs=$index.elapsedMicros;restartMs=$restart;definitionMs=$times;p95Ms=($times|Sort-Object)[94];peakBytes=$sizes[-1];medianBytes=$sizes[[math]::Floor($sizes.Count/2)];samples=$sampler.samples}
+ $results|ConvertTo-Json -Depth 8 -Compress|Set-Content target/measurements.json
  }finally{if(!$process.HasExited){$process.Kill()};$process.Dispose()}
  }
 }
 $results|ConvertTo-Json -Depth 8 -Compress|Set-Content target/measurements.json
 $results|ForEach-Object {[pscustomobject]$_}|Format-Table files,round,indexUs,restartMs,p95Ms,peakBytes,medianBytes
+

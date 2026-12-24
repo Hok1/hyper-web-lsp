@@ -146,7 +146,10 @@ fn timing_breakdown() {
         .output()
         .unwrap();
     let info: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(info["parsed"], 2);
+    assert_eq!(
+        info["parsed"].as_u64().unwrap() + info["reused"].as_u64().unwrap(),
+        2
+    );
     for k in ["scanUs", "readUs", "parseUs", "persistUs"] {
         assert!(info[k].is_u64())
     }

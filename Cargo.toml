@@ -7,9 +7,10 @@ publish = false
 
 [features]
 default = []
-persistent = ["hyper-lsp-core/sqlite"]
+persistent = ["hyper-lsp-core/sqlite", "dep:serde"]
 
 [dependencies]
+serde = { version = "1", features = ["derive"], optional = true }
 hyper-lsp-core = { git = "https://github.com/Hok1/hyper-lsp-core", rev = "c3364269ae39f4f2d31e91491e23af947de7364d", default-features = false }
 percent-encoding = "2"
 regex = "1"
@@ -21,4 +22,5 @@ url = "2"
 [profile.release]
 strip = true
 lto = "thin"
+
 

@@ -35,7 +35,7 @@ fn run() -> io::Result<()> {
     if op == "index" {
         println!(
             "{}",
-            json!({"status":"ok","files":p.file_count(),"parsed":stats.parsed,"reused":stats.reused,"scanUs":stats.scan,"readUs":stats.read,"parseUs":stats.parse,"persistUs":stats.persist,"elapsedMicros":start.elapsed().as_micros()})
+            json!({"status":"ok","files":p.file_count(),"parsed":stats.parsed,"reused":stats.reused,"scanUs":stats.scan,"readUs":stats.read,"parseUs":stats.parse,"persistent":stats.active,"persistUs":stats.persist,"elapsedMicros":start.elapsed().as_micros()})
         );
         return Ok(());
     }
@@ -62,6 +62,7 @@ fn main() {
 }
 #[derive(Default)]
 struct Stats {
+    active: bool,
     scan: u128,
     read: u128,
     parse: u128,
@@ -76,6 +77,7 @@ fn load(root: &Path, stats: &mut Stats) -> io::Result<Project> {
     let mut p = Project::at(url);
     let mut declarations = std::collections::BTreeSet::new();
     let mut todo = vec![root.clone()];
+    let mut inputs = vec![];
     let mut remaining = 8_000_000u64;
     while let Some(dir) = todo.pop() {
         for entry in fs::read_dir(dir)? {
@@ -119,13 +121,38 @@ fn load(root: &Path, stats: &mut Stats) -> io::Result<Project> {
                 declarations.insert(rel);
                 continue;
             }
-            let start = std::time::Instant::now();
-            let source = read_source(&path, &mut remaining)?;
-            stats.read += start.elapsed().as_micros();
-            let start = std::time::Instant::now();
-            p.put(&rel, &source);
-            stats.parse += start.elapsed().as_micros();
+            inputs.push(Input {
+                path,
+                rel,
+                len: entry.metadata()?.len(),
+                source: String::new(),
+            });
         }
+    }
+    inputs.sort_unstable_by(|a, b| a.rel.cmp(&b.rel));
+    let start = std::time::Instant::now();
+    read_batch(&mut inputs, &mut remaining)?;
+    stats.read = start.elapsed().as_micros();
+    #[cfg(feature = "persistent")]
+    {
+        let m = hyper_web_lsp::storage::reconcile(
+            &root,
+            &mut p,
+            inputs.iter().map(|i| (i.rel.as_str(), i.source.as_str())),
+        );
+        stats.reused = m.reused;
+        stats.persist = m.storage_us;
+        stats.parse = m.parse_us;
+        stats.active = m.active;
+        drop(inputs);
+    }
+    #[cfg(not(feature = "persistent"))]
+    {
+        let start = std::time::Instant::now();
+        for input in inputs {
+            p.put(&input.rel, &input.source)
+        }
+        stats.parse = start.elapsed().as_micros();
     }
     for rel in p.needed_declarations(&declarations) {
         let path = root.join(&rel).canonicalize()?;
@@ -138,9 +165,55 @@ fn load(root: &Path, stats: &mut Stats) -> io::Result<Project> {
             stats.parse += start.elapsed().as_micros();
         }
     }
-    stats.scan = scan.elapsed().as_micros() - stats.read - stats.parse;
-    stats.parsed = p.file_count();
+    stats.scan = scan.elapsed().as_micros() - stats.read - stats.parse - stats.persist;
+    stats.parsed = p.file_count() - stats.reused;
     Ok(p)
+}
+struct Input {
+    path: std::path::PathBuf,
+    rel: String,
+    len: u64,
+    source: String,
+}
+
+fn read_batch(inputs: &mut [Input], remaining: &mut u64) -> io::Result<()> {
+    for input in inputs.iter() {
+        *remaining = remaining
+            .checked_sub(input.len)
+            .filter(|_| input.len <= 1_000_000)
+            .ok_or_else(|| io::Error::other("budgetExceeded"))?;
+    }
+    if inputs.is_empty() {
+        return Ok(());
+    }
+    // Standalone only. Bound both queued bytes and outstanding OS reads.
+    let workers = std::thread::available_parallelism()
+        .map_or(2, usize::from)
+        .min(10);
+    let chunk = inputs.len().div_ceil(workers).max(32);
+    std::thread::scope(|scope| {
+        let mut jobs = vec![];
+        for batch in inputs.chunks_mut(chunk) {
+            jobs.push(std::thread::Builder::new().spawn_scoped(
+                scope,
+                move || -> io::Result<()> {
+                    for input in batch {
+                        let mut limit = input.len;
+                        input.source = read_source(&input.path, &mut limit)?;
+                        if limit != 0 {
+                            return Err(io::Error::other("source changed during index"));
+                        }
+                    }
+                    Ok(())
+                },
+            )?);
+        }
+        for job in jobs {
+            job.join()
+                .map_err(|_| io::Error::other("reader failed"))??;
+        }
+        Ok(())
+    })
 }
 fn read_source(path: &Path, remaining: &mut u64) -> io::Result<String> {
     use io::Read;
