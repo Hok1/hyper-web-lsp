@@ -1,18 +1,18 @@
 [package]
-name="hyper-web-lsp"
-version="0.1.0"
-edition="2024"
-publish=false
+name = "hyper-web-lsp"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
 
 [dependencies]
-regex="1"
-percent-encoding="2"
-serde_json="1"
-tree-sitter="0.25"
-tree-sitter-typescript="0.23"
-url="2"
+percent-encoding = "2"
+regex = "1"
+serde_json = "1"
+tree-sitter = "0.25"
+tree-sitter-typescript = "0.23"
+url = "2"
+
 [profile.release]
-strip=true
-lto="thin"
-
-
+strip = true
+lto = "thin"

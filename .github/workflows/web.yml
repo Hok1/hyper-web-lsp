@@ -1,0 +1,31 @@
+name: Web checks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup component add rustfmt clippy
+      - run: cargo fetch --locked
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets --locked --offline -- -D warnings
+      - run: cargo test --workspace --locked --offline
+      - run: cargo build --lib --release --locked --offline
+      - run: cargo build --bin hyper-web-lsp --release --locked --offline
+      - shell: pwsh
+        run: |
+          cargo run --release --locked --offline -- index --root examples/users --json > index.json
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo run --release --locked --offline -- query --root examples/users --request examples/request.json --json > routes.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-${{ matrix.os }}
+          path: |
+            index.json
+            routes.json
