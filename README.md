@@ -44,9 +44,11 @@ cargo test --offline --locked --test process stdio_vue
 
 [RuoYi 四入口复核表和 HTTP 双向夹具](docs/g2/README.md)包含 23 个真实导航位置、2 个未挂载依赖负例及 17 对静态路由。
 
-已固定 [Core G0](docs/CORE_REVISION) 的 `c3364269ae39f4f2d31e91491e23af947de7364d`，default-features=false。H1 仍为草案。首次构建需能拉取该 Git 提交，已有完整 Cargo 缓存时可以离线运行。
+已固定 [Core G0](docs/CORE_REVISION) 的 `ac5c76afda7f66d0abe32e25f8e9d35a874f4aac`，default-features=false。H1 仍为草案。首次构建需能拉取该 Git 提交，已有完整 Cargo 缓存时可以离线运行。
 
 ### 嵌入式接入
+
+可选的 [HostedProvider 结构与关系](docs/hosted.md) 使用同一个 WebProvider，不改变 H1 或 HTTP 分页。
 
 [真实宿主接口用例](tests/g0.rs) 和 [可运行的保存示例](examples/core_save.rs) 使用 Core 的 HostServices、LanguageProvider、Request、Delivery、Cancellation 和 Route。每个授权根创建一个 provider，传入 `create_provider(host, json!({"rootUri":"file:///fixture/"}))`，目录 URI 必须以斜杠结束。随后 attach 绑定工作区和字节租约，apply 交给宿主处理，使用 collect 查询，关闭时 release。实例只缓存一个会话，同一会话复查文件内容后复用语法结果。宿主仍须控制权限、变更来源及租约。Core 的 Page 只能承载导航 Item，独立的 routes 方法超过一页时报告 Partial，Desktop 应使用 [routes_page](docs/g2/README.md#desktop-hosted-http-分页) 读取全部 Core Route。hover 暂仅本地 JSON 可用。
 

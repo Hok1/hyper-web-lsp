@@ -328,3 +328,4 @@ impl WebProvider {
         Ok(result)
     }
 }
+mod hosted;
