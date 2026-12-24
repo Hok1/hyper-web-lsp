@@ -1,0 +1,112 @@
+use serde_json::{Value, json};
+use std::{
+    io::Write,
+    process::{Command, Stdio},
+};
+fn cli() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_hyper-web-lsp"))
+}
+#[test]
+fn cli_example() {
+    let out = cli()
+        .args([
+            "query",
+            "--root",
+            "examples/users",
+            "--request",
+            "examples/request.json",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{:?}", out);
+    let r: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(r["items"][0]["path"], "/system/user/list");
+    assert_eq!(
+        r["items"][0]["range"]["start"],
+        json!({"line":1,"character":16})
+    );
+}
+#[test]
+fn stdio_vue() {
+    let root =
+        url::Url::from_directory_path(std::fs::canonicalize("examples/users").unwrap()).unwrap();
+    let uri = root.join("src/Users.vue").unwrap();
+    let mut child = cli()
+        .arg("--stdio")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    for mut m in [
+        json!({"id":1,"method":"initialize","params":{"rootUri":root.as_str()}}),
+        json!({"method":"initialized"}),
+        json!({"id":2,"method":"textDocument/definition","params":{"textDocument":{"uri":uri.as_str()},"position":{"line":0,"character":27}}}),
+        json!({"method":"textDocument/didOpen","params":{"textDocument":{"uri":uri.as_str(),"version":1,"text":"<template><button @click=\"gone\"/></template>"}}}),
+        json!({"id":4,"method":"textDocument/definition","params":{"textDocument":{"uri":uri.as_str()},"position":{"line":0,"character":27}}}),
+        json!({"method":"textDocument/didChange","params":{"textDocument":{"uri":uri.as_str(),"version":2},"contentChanges":[{"text":include_str!("../examples/users/src/Users.vue")} ]}}),
+        json!({"id":5,"method":"textDocument/definition","params":{"textDocument":{"uri":uri.as_str()},"position":{"line":0,"character":27}}}),
+        json!({"method":"textDocument/didClose","params":{"textDocument":{"uri":uri.as_str()}}}),
+        json!({"id":3,"method":"shutdown"}),
+        json!({"method":"exit"}),
+    ] {
+        m["jsonrpc"] = json!("2.0");
+        let b = m.to_string();
+        write!(input, "Content-Length: {}\r\n\r\n{}", b.len(), b).unwrap()
+    }
+    drop(input);
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    let raw = String::from_utf8(out.stdout).unwrap();
+    let mut frames = vec![];
+    for part in raw.split("Content-Length: ").skip(1) {
+        let (n, b) = part.split_once("\r\n\r\n").unwrap();
+        assert_eq!(n.parse::<usize>().unwrap(), b.len());
+        frames.push(serde_json::from_str::<Value>(b).unwrap())
+    }
+    assert_eq!(frames.len(), 5);
+    assert_eq!(frames[2]["result"], json!([]));
+    assert_eq!(frames[3]["result"], frames[1]["result"]);
+    assert_eq!(
+        frames[1]["result"][0],
+        json!({"uri":root.join("src/api/user.ts").unwrap().as_str(),"range":{"start":{"line":0,"character":16},"end":{"line":0,"character":20}}})
+    );
+}
+
+#[test]
+fn index_summary() {
+    let o = cli()
+        .args(["index", "--root", "examples/users", "--json"])
+        .output()
+        .unwrap();
+    let r: Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(r["files"], 2);
+    assert!(r["elapsedMicros"].is_number());
+}
+#[test]
+fn bounded_declarations() {
+    let root = std::env::temp_dir().join(format!("web-test-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let file = root.join("large.d.ts");
+    std::fs::write(&file, vec![b' '; 1_000_001]).unwrap();
+    let index = || {
+        cli()
+            .args(["index", "--json", "--root"])
+            .arg(&root)
+            .output()
+            .unwrap()
+    };
+    let unused = index();
+    std::fs::write(root.join("main.ts"), "import type {A} from './large'").unwrap();
+    let needed = index();
+    std::fs::remove_file(file).unwrap();
+    std::fs::remove_file(root.join("main.ts")).unwrap();
+    std::fs::remove_dir(root).unwrap();
+    assert!(unused.status.success());
+    assert!(!needed.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&needed.stdout).unwrap()["status"],
+        "budgetExceeded"
+    );
+}

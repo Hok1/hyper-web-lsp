@@ -1,0 +1,244 @@
+use hyper_web_lsp::Project;
+use serde_json::{Value, json};
+use std::{env, fs, io, path::Path};
+use url::Url;
+fn invalid() -> io::Error {
+    io::Error::other("invalid arguments or request")
+}
+fn run() -> io::Result<()> {
+    let mut args = env::args().skip(1);
+    let op = args.next().ok_or_else(invalid)?;
+    if op == "--version" {
+        println!("{}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
+    if op == "--stdio" {
+        return stdio();
+    }
+    let mut root = None;
+    let mut req = None;
+    let mut json_flag = false;
+    while let Some(flag) = args.next() {
+        match flag.as_str() {
+            "--root" => root = args.next(),
+            "--request" => req = args.next(),
+            "--json" => json_flag = true,
+            _ => return Err(invalid()),
+        }
+    }
+    if !json_flag || !matches!(op.as_str(), "query" | "index") {
+        return Err(invalid());
+    }
+    let start = std::time::Instant::now();
+    let p = load(Path::new(&root.ok_or_else(invalid)?))?;
+    if op == "index" {
+        println!(
+            "{}",
+            json!({"status":"ok","files":p.file_count(),"elapsedMicros":start.elapsed().as_micros()})
+        );
+        return Ok(());
+    }
+    let q: Value = serde_json::from_slice(&fs::read(req.ok_or_else(invalid)?)?)?;
+    let result = p.query(&q, false);
+    if result["status"] == "error" {
+        return Err(invalid());
+    }
+    println!("{result}");
+    Ok(())
+}
+fn main() {
+    if let Err(e) = run() {
+        if env::args().nth(1).as_deref() == Some("--stdio") {
+            eprintln!("{e}");
+            std::process::exit(1)
+        }
+        println!(
+            "{}",
+            json!({"status":if e.to_string()=="budgetExceeded"{"budgetExceeded"}else{"error"},"reason":e.to_string()})
+        );
+        std::process::exit(1)
+    }
+}
+fn load(root: &Path) -> io::Result<Project> {
+    let root = root.canonicalize()?;
+    let url = Url::from_directory_path(&root).map_err(|_| invalid())?;
+    let mut p = Project::at(url);
+    let mut declarations = std::collections::BTreeSet::new();
+    let mut todo = vec![root.clone()];
+    let mut remaining = 8_000_000u64;
+    while let Some(dir) = todo.pop() {
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            let ty = entry.file_type()?;
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if ty.is_symlink()
+                || name.starts_with('.')
+                || matches!(&*name, "node_modules" | "target" | "dist" | "build")
+            {
+                continue;
+            }
+            if !path.canonicalize()?.starts_with(&root) {
+                continue;
+            }
+            if ty.is_dir() {
+                todo.push(path);
+                continue;
+            }
+            if !ty.is_file()
+                || !(matches!(
+                    &*name,
+                    "package.json" | "tsconfig.json" | "pnpm-workspace.yaml"
+                ) || matches!(
+                    path.extension().and_then(|s| s.to_str()),
+                    Some("ts" | "tsx" | "js" | "jsx" | "vue")
+                ))
+            {
+                continue;
+            }
+
+            let rel = path
+                .strip_prefix(&root)
+                .unwrap()
+                .to_str()
+                .ok_or_else(invalid)?
+                .replace('\\', "/");
+            if rel.ends_with(".d.ts") {
+                declarations.insert(rel);
+                continue;
+            }
+            p.put(&rel, &read_source(&path, &mut remaining)?)
+        }
+    }
+    for rel in p.needed_declarations(&declarations) {
+        let path = root.join(&rel).canonicalize()?;
+        if path.starts_with(&root) {
+            p.put(&rel, &read_source(&path, &mut remaining)?)
+        }
+    }
+    Ok(p)
+}
+fn read_source(path: &Path, remaining: &mut u64) -> io::Result<String> {
+    use io::Read;
+    let limit = (*remaining).min(1_000_000);
+    let mut s = String::new();
+    fs::File::open(path)?
+        .take(limit + 1)
+        .read_to_string(&mut s)?;
+    if s.len() as u64 > limit {
+        return Err(io::Error::other("budgetExceeded"));
+    }
+    *remaining -= s.len() as u64;
+    Ok(s)
+}
+fn stdio() -> io::Result<()> {
+    use io::{BufRead, Read, Write};
+    let mut input = io::stdin().lock();
+    let mut out = io::stdout().lock();
+    let mut versions = std::collections::BTreeMap::new();
+    let mut shutdown = false;
+    let mut project = None;
+    loop {
+        let mut len = None;
+        loop {
+            let mut line = String::new();
+            if input.by_ref().take(8192).read_line(&mut line)? == 0 {
+                return Err(invalid());
+            }
+            if line.trim().is_empty() {
+                break;
+            }
+            if let Some((key, value)) = line.split_once(':')
+                && key.eq_ignore_ascii_case("content-length")
+            {
+                len = value.trim().parse::<usize>().ok()
+            }
+        }
+        let mut buf = vec![0; len.filter(|n| *n <= 2_000_000).ok_or_else(invalid)?];
+        input.read_exact(&mut buf)?;
+        let msg: Value = serde_json::from_slice(&buf)?;
+        let params = &msg["params"];
+        let id = &msg["id"];
+        let method = msg["method"].as_str().unwrap_or("");
+        let mut reply = json!({"jsonrpc":"2.0","id":id});
+        match method {
+            "exit" => return if shutdown { Ok(()) } else { Err(invalid()) },
+            _ if shutdown => reply["error"] = json!({"code":-32600,"message":"shutdown"}),
+            "initialize" => {
+                let root = params["rootUri"]
+                    .as_str()
+                    .and_then(|s| Url::parse(s).ok())
+                    .and_then(|u| u.to_file_path().ok());
+                project = Some(if let Some(root) = root {
+                    load(&root)?
+                } else {
+                    Project::default()
+                });
+                reply["result"] = json!({"capabilities":{"definitionProvider":true,"textDocumentSync":{"openClose":true,"change":1,"save":{"includeText":true}}}})
+            }
+            "shutdown" => {
+                shutdown = true;
+                reply["result"] = Value::Null
+            }
+            "textDocument/didOpen"
+            | "textDocument/didChange"
+            | "textDocument/didClose"
+            | "textDocument/didSave" => {
+                let Some(p) = project.as_mut() else { continue };
+                let doc = &params["textDocument"];
+                let Some(path) = doc["uri"].as_str().and_then(|u| p.relative(u)) else {
+                    continue;
+                };
+                match method {
+                    "textDocument/didClose" => {
+                        p.close("stdio", &path);
+                        versions.remove(&path);
+                    }
+                    "textDocument/didSave" => {
+                        if let Some(text) = params["text"].as_str() {
+                            p.put(&path, text)
+                        }
+                    }
+                    _ => {
+                        let text = doc["text"].as_str().or_else(|| {
+                            params["contentChanges"].as_array()?.last()?["text"].as_str()
+                        });
+                        if let (Some(v), Some(text)) = (doc["version"].as_u64(), text)
+                            && p.open("stdio", &path, v, text)
+                        {
+                            versions.insert(path, v);
+                        }
+                    }
+                }
+                continue;
+            }
+            "textDocument/definition" if project.is_some() => {
+                let mut doc = params["textDocument"].clone();
+                if let Some(path) = doc["uri"]
+                    .as_str()
+                    .and_then(|u| project.as_ref()?.relative(u))
+                {
+                    doc["version"] = json!(versions.get(&path).copied().unwrap_or(0))
+                }
+                let q = json!({"contract":"H1","requestId":id.to_string(),"workspaceId":"stdio","revision":0,"sessionId":"stdio","operation":"definition","document":doc,"position":params["position"]});
+                let r = project.as_ref().unwrap().query(&q, false);
+                reply["result"] = Value::Array(
+                    r["items"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|x| x["confidence"] == "exact" && r["complete"] == true)
+                        .map(|x| json!({"uri":x["uri"],"range":x["range"]}))
+                        .collect(),
+                )
+            }
+            _ => reply["error"] = json!({"code":-32601,"message":"unsupported method"}),
+        }
+        if !id.is_null() {
+            let s = reply.to_string();
+            write!(out, "Content-Length: {}\r\n\r\n{s}", s.len())?;
+            out.flush()?
+        }
+    }
+}

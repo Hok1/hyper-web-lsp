@@ -1,0 +1,251 @@
+use hyper_web_lsp::Project;
+use serde_json::{Value, json};
+fn project() -> Project {
+    let mut p = Project::default();
+    p.put(
+        "tsconfig.json",
+        r#"{"compilerOptions":{"paths":{"@/*":["src/*"]}}}"#,
+    );
+    p.put("src/index.ts", "export * from './user'");
+    p.put(
+        "src/user.ts",
+        "export default function load(){} export function list(){}",
+    );
+    p.put("main.ts", "import {list} from '@/index'; list()");
+    p
+}
+#[test]
+fn alias_barrel() {
+    assert_eq!(
+        project().definition("main.ts", 0, 31)[0]["uri"],
+        "file:///fixture/src/user.ts"
+    );
+}
+#[test]
+fn default_through_named_cycle() {
+    let mut p = project();
+    p.put(
+        "src/index.ts",
+        "export * from './cycle'; export {default as run} from './user'",
+    );
+    p.put("src/cycle.ts", "export * from './index'");
+    p.put("app.js", "import {run} from './src/cycle'; run()");
+    assert_eq!(p.definition("app.js", 0, 34)[0]["name"], "load");
+}
+#[test]
+fn config_rebinds_without_guessing() {
+    let mut p = project();
+    p.put("other/index.ts", "export const list = 1");
+    p.put(
+        "tsconfig.json",
+        r#"{"compilerOptions":{"paths":{"@/*":["src/*","other/*"]}}}"#,
+    );
+    let hits = p.definition("main.ts", 0, 31);
+    assert_eq!(hits.len(), 2);
+    assert!(hits.iter().all(|x| x["confidence"] == "inferred"));
+    p.put(
+        "tsconfig.json",
+        r#"{"compilerOptions":{"baseUrl":"other","paths":{"@/*":["*"]}}}"#,
+    );
+    assert_eq!(
+        p.definition("main.ts", 0, 31)[0]["uri"],
+        "file:///fixture/other/index.ts"
+    );
+}
+#[test]
+fn vue_event() {
+    let mut p = Project::default();
+    p.put(
+        "tsconfig.json",
+        include_str!("../examples/users/tsconfig.json"),
+    );
+    p.put(
+        "src/api/user.ts",
+        include_str!("../examples/users/src/api/user.ts"),
+    );
+    p.put(
+        "src/Users.vue",
+        include_str!("../examples/users/src/Users.vue"),
+    );
+    assert_eq!(
+        p.definition("src/Users.vue", 0, 27)[0]["range"],
+        json!({"start":{"line":0,"character":16},"end":{"line":0,"character":20}})
+    );
+}
+fn request(op: &str) -> Value {
+    json!({"contract":"H1","workspaceId":"W1","sessionId":"S1","revision":7,"requestId":"r1","operation":op,"query":""})
+}
+#[test]
+fn common_call() {
+    let fix: Value = serde_json::from_str(include_str!("../docs/fixtures.json")).unwrap();
+    let mut p = Project::default();
+    p.put("user.ts", fix["documents"]["user.ts"].as_str().unwrap());
+    assert_eq!(
+        p.query(&request("routes"), false)["items"][0],
+        fix["routes"][1]
+    );
+}
+#[test]
+fn uncertain_and_static_calls() {
+    let mut p = Project::default();
+    p.put("a.ts",r#"axios.post('/Users/'+'42/');request({url:`/api/${42}`,method:'get'});fetch(base+'/users',{method:m});axios({baseURL:host,url:'/a',method:'POST'})"#);
+    let r = p.query(&request("routes"), false);
+    assert_eq!(r["status"], "partial");
+    let facts: Vec<_> = r["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| json!([x["method"], x["path"], x["confidence"]]))
+        .collect();
+    assert_eq!(
+        json!(facts),
+        json!([
+            ["POST", "/Users/42/", "exact"],
+            ["GET", "/api/42", "exact"],
+            ["ANY", "base+'/users'", "inferred"],
+            ["POST", "/a", "inferred"]
+        ])
+    );
+}
+#[test]
+fn session_snapshot() {
+    let mut p = project();
+    p.bind("W1", 7);
+    let mut q = request("definition");
+    q["document"] = json!({"uri":"file:///fixture/main.ts","version":2});
+    q["position"] = json!({"line":0,"character":31});
+    assert!(p.open("S1", "main.ts", 2, "import {load} from './x';     load()"));
+    assert!(!p.open("S1", "main.ts", 1, ""));
+    assert_eq!(p.query(&q, false)["status"], "partial");
+    q["sessionId"] = json!("S2");
+    assert_eq!(p.query(&q, false)["items"][0]["name"], "list");
+    assert_eq!(p.query(&q, true)["status"], "cancelled");
+    for (field, value) in [("workspaceId", json!("W2")), ("revision", json!(6))] {
+        let mut old = q.clone();
+        old[field] = value;
+        let r = p.query(&old, false);
+        assert_eq!(r["status"], "stale");
+        assert_eq!(r["items"], json!([]));
+    }
+}
+#[test]
+fn structure() {
+    let mut p = Project::default();
+    let fixture: Value = serde_json::from_str(include_str!("../docs/fixtures.json")).unwrap();
+    p.put(
+        "unicode.ts",
+        fixture["documents"]["unicode.ts"].as_str().unwrap(),
+    );
+    p.put(
+        "a.ts",
+        "interface Api {run():void}\r\ntype T=Api; class C implements Api {run(){}}",
+    );
+    let r = p.query(&request("workspaceSymbol"), false);
+    assert_eq!(r["items"][6]["range"], fixture["utf16"]["range"]);
+    let names: Vec<_> = r["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| &x["name"])
+        .collect();
+    assert_eq!(
+        json!(names),
+        json!(["Api", "run", "T", "C", "run", "s", "openFile"])
+    );
+}
+#[test]
+fn packages() {
+    let mut p = Project::default();
+    p.put("package.json", r#"{"workspaces":["packages/*"]}"#);
+    p.put(
+        "packages/ui/package.json",
+        r#"{"name":"@app/ui","main":"index.js","types":"index.d.ts"}"#,
+    );
+    p.put("packages/ui/index.js", "export default function Button(){}");
+    p.put(
+        "packages/ui/index.d.ts",
+        "export declare function Layout():void;",
+    );
+    p.put("a.tsx", "import Button from '@app/ui'; const app=<Button/>");
+    p.put("b.ts", "import type {Layout} from '@app/ui';");
+    assert_eq!(
+        p.definition("a.tsx", 0, 42)[0]["uri"],
+        "file:///fixture/packages/ui/index.js"
+    );
+    assert_eq!(
+        p.definition("b.ts", 0, 14)[0]["uri"],
+        "file:///fixture/packages/ui/index.d.ts"
+    );
+}
+#[test]
+fn pages() {
+    let p = project();
+    let mut q = request("workspaceSymbol");
+    q["limit"] = json!(1);
+    let r = p.query(&q, false);
+    assert_eq!(r["items"].as_array().unwrap().len(), 1);
+    q["cursor"] = r["nextCursor"].clone();
+    assert!(q["cursor"].is_string());
+    assert_eq!(p.query(&q, false)["items"][0]["name"], "list");
+    q["sessionId"] = json!("S2");
+    assert_eq!(p.query(&q, false)["status"], "stale");
+}
+#[test]
+fn vue_multiple_blocks() {
+    let mut p = project();
+    p.put("A.vue","<script>export default {methods:{save(){}}}</script>\r\n<template>中🚀<Widget @submit='save'>{{ count }}</Widget></template>\r\n<script setup>import Widget from './src/user';const count=1</script>");
+    for (col, name, line) in [(14, "load", 0), (30, "save", 0), (40, "count", 2)] {
+        let hits = p.definition("A.vue", 1, col);
+        assert_eq!(hits[0]["name"], name);
+        assert_eq!(hits[0]["range"]["start"]["line"], line);
+    }
+}
+fn at(op: &str, path: &str, col: usize) -> Value {
+    let mut q = request(op);
+    q["document"] = json!({"uri":format!("file:///fixture/{path}"),"version":1});
+    q["position"] = json!({"line":0,"character":col});
+    q
+}
+#[test]
+fn references_by_binding() {
+    let mut p = project();
+    p.put("other.ts", "function list(){} list()");
+    let mut q = at("references", "main.ts", 31);
+    q["includeDeclaration"] = json!(false);
+    let r = p.query(&q, false);
+    let hits = r["items"].as_array().unwrap();
+    assert_eq!(hits.len(), 2);
+    assert!(hits.iter().all(|x| x["uri"] == "file:///fixture/main.ts"));
+    q["includeDeclaration"] = json!(true);
+    assert_eq!(
+        p.query(&q, false)["items"][2]["uri"],
+        "file:///fixture/src/user.ts"
+    );
+}
+#[test]
+fn declared_type_chain() {
+    let mut p = Project::default();
+    p.put(
+        "api.ts",
+        "interface Api {} class Client implements Api {} const server: Api = new Client()",
+    );
+    let ty = p.query(&at("typeDefinition", "api.ts", 55), false);
+    assert_eq!(ty["items"][0]["name"], "Api");
+    let imp = p.query(&at("implementation", "api.ts", 11), false);
+    assert_eq!(imp["items"][0]["name"], "Client");
+    let hover = p.query(&at("hover", "api.ts", 55), false);
+    assert_eq!(hover["items"][0]["text"], "variable server: Api");
+}
+#[test]
+fn no_speculative_member_jump() {
+    let mut p = Project::default();
+    p.put("a.ts", "class X {run(){}} unknown.run()");
+    assert!(
+        p.definition("a.ts", 0, 27)
+            .iter()
+            .all(|x| x["confidence"] != "exact")
+    );
+    p.put("a.ts", "function run(){} run(); const a = ");
+    let r = p.query(&at("definition", "a.ts", 18), false);
+    assert_eq!(r["status"], "partial");
+}

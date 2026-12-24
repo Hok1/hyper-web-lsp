@@ -1,0 +1,261 @@
+use super::*;
+impl Project {
+    pub fn bind(&mut self, id: &str, revision: u64) {
+        self.binding = Some((id.into(), revision))
+    }
+    pub fn relative(&self, uri: &str) -> Option<String> {
+        let raw = uri.strip_prefix(self.root.as_str())?;
+        let decoded = percent_encoding::percent_decode_str(raw)
+            .decode_utf8()
+            .ok()?;
+        if decoded
+            .split('/')
+            .any(|x| matches!(x, "" | "." | "..") || x.contains(['\\', ':']))
+        {
+            return None;
+        }
+        Some(decoded.into_owned())
+    }
+    pub fn close(&mut self, session: &str, path: &str) {
+        if let Some(docs) = self.overlays.get_mut(session) {
+            docs.remove(path);
+            if docs.is_empty() {
+                self.overlays.remove(session);
+            }
+        }
+    }
+    pub fn open(&mut self, session: &str, path: &str, version: u64, text: &str) -> bool {
+        let docs = self.overlays.entry(session.into()).or_default();
+        if docs.get(path).is_some_and(|(v, _)| *v >= version) {
+            return false;
+        }
+        docs.insert(path.into(), (version, text.into()));
+        true
+    }
+    pub fn query(&self, q: &Value, cancelled: bool) -> Value {
+        let mut result = json!({"contract":"H1","requestId":q["requestId"],"workspaceId":q["workspaceId"],"sessionId":q["sessionId"],"revision":q["revision"],"complete":true,"status":"ok","nextCursor":null,"items":[]});
+        let empty = result.clone();
+        let fail = |status: &str| {
+            let mut r = empty.clone();
+            r["status"] = json!(status);
+            r["complete"] = json!(false);
+            r
+        };
+        if cancelled {
+            return fail("cancelled");
+        }
+        if q["contract"] != "H1"
+            || ["requestId", "workspaceId", "sessionId"]
+                .iter()
+                .any(|k| q[k].as_str().is_none())
+            || q["revision"].as_u64().is_none()
+        {
+            return fail("error");
+        }
+        if self
+            .binding
+            .as_ref()
+            .is_some_and(|(w, r)| q["workspaceId"] != *w || q["revision"] != *r)
+        {
+            return fail("stale");
+        }
+        let rel = q["document"]["uri"].as_str().and_then(|u| self.relative(u));
+        let path = rel.as_deref().unwrap_or("");
+        if let Some(docs) = self.overlays.get(q["sessionId"].as_str().unwrap()) {
+            if docs
+                .get(path)
+                .is_some_and(|(v, _)| q["document"]["version"] != *v)
+            {
+                return fail("stale");
+            }
+            let mut view = self.clone();
+            view.overlays.clear();
+            for (k, (_, text)) in docs {
+                view.put(k, text)
+            }
+            return view.query(q, false);
+        }
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut key = q.clone();
+        let obj = key.as_object_mut().unwrap();
+        obj.remove("cursor");
+        obj.remove("requestId");
+        let mut h = DefaultHasher::new();
+        key.to_string().hash(&mut h);
+        self.root.hash(&mut h);
+        let prefix = format!("{:016x}-", h.finish());
+        let offset = if q["cursor"].is_null() {
+            0
+        } else if let Some(i) = q["cursor"]
+            .as_str()
+            .and_then(|s| s.strip_prefix(&prefix))
+            .and_then(|s| s.parse::<usize>().ok())
+        {
+            i
+        } else {
+            return fail("stale");
+        };
+        let limit = q["limit"].as_u64().unwrap_or(50).clamp(1, 200) as usize;
+        let end = offset.saturating_add(limit);
+        let mut items = vec![];
+        let mut count = 0usize;
+        match q["operation"].as_str() {
+            Some("workspaceSymbol" | "documentSymbol") => {
+                let needle = q["query"].as_str().unwrap_or("").to_lowercase();
+                for (p, f) in &self.files {
+                    if q["operation"] == "documentSymbol" && p != path {
+                        continue;
+                    }
+                    for (id, kind, start, _) in &f.symbols {
+                        if id.to_lowercase().contains(&needle) {
+                            if (offset..end).contains(&count) {
+                                items.push(self.item(p, id, kind, *start))
+                            }
+                            count += 1
+                        }
+                    }
+                }
+            }
+            Some("definition" | "references" | "hover" | "typeDefinition" | "implementation") => {
+                let (Some(line), Some(col)) = (
+                    q["position"]["line"].as_u64(),
+                    q["position"]["character"].as_u64(),
+                ) else {
+                    return fail("error");
+                };
+                items = self.definition(path, line as usize, col as usize);
+                if matches!(
+                    q["operation"].as_str(),
+                    Some("implementation" | "typeDefinition" | "hover")
+                ) {
+                    let target = items.pop().filter(|_| items.is_empty());
+                    items.clear();
+                    if let Some(t) = target {
+                        let source = self.relative(t["uri"].as_str().unwrap()).unwrap();
+                        let id = t["name"].as_str().unwrap();
+                        let ty = self.files[&source].types.get(id);
+                        match q["operation"].as_str() {
+                            Some("hover") => {
+                                let text = format!(
+                                    "{} {id}{}",
+                                    t["kind"].as_str().unwrap(),
+                                    ty.map_or(String::new(), |s| format!(": {s}"))
+                                );
+                                items.push(json!({"text":text,"range":t["range"]}))
+                            }
+                            Some("typeDefinition") => {
+                                if let Some(ty) = ty {
+                                    items = self.resolve(&source, ty, true, &mut BTreeSet::new())
+                                }
+                            }
+                            _ => {
+                                for (p, f) in &self.files {
+                                    for (name, class, start) in &f.implements {
+                                        if self.resolve(p, name, true, &mut BTreeSet::new())
+                                            == [t.clone()]
+                                        {
+                                            items.push(self.item(p, class, "class", *start))
+                                        }
+                                    }
+                                }
+                                result["status"] = json!("partial");
+                                result["complete"] = json!(false);
+                                result["reason"] = json!("explicit implements only");
+                            }
+                        }
+                    }
+                }
+                if q["operation"] == "references" && items.len() == 1 {
+                    let target = items.pop().unwrap();
+                    let Some(include) = q["includeDeclaration"].as_bool() else {
+                        return fail("error");
+                    };
+                    for (p, file) in &self.files {
+                        let mut bindings = BTreeMap::new();
+                        for (start, id) in &file.words {
+                            if target["name"] != *id && !file.imports.contains_key(id) {
+                                continue;
+                            }
+                            let linked = bindings.entry(id).or_insert_with(|| {
+                                let defs = self.resolve(p, id, true, &mut BTreeSet::new());
+                                defs.len() == 1 && defs[0] == target
+                            });
+                            if !*linked {
+                                continue;
+                            }
+                            let mut item = self.item(p, id, "reference", *start);
+                            if !include
+                                && item["uri"] == target["uri"]
+                                && item["range"] == target["range"]
+                            {
+                                continue;
+                            }
+                            item["confidence"] = json!("inferred");
+                            if (offset..end).contains(&count) {
+                                items.push(item)
+                            }
+                            count += 1;
+                        }
+                    }
+                    result["status"] = json!("partial");
+                    result["reason"] = json!("static references only");
+                    result["complete"] = json!(false)
+                } else if q["operation"] == "references" {
+                    items.clear()
+                }
+                if items.is_empty() {
+                    result["complete"] = json!(false);
+                    result["status"] = json!("partial");
+                    result["reason"] = json!("unresolved binding")
+                }
+            }
+            Some("routes") => {
+                for (path, f) in &self.files {
+                    for (method, url, start, len, exact) in &f.calls {
+                        let query = q["query"].as_str().unwrap_or("");
+                        if !url
+                            .split(['?', '#'])
+                            .next()
+                            .unwrap_or_default()
+                            .contains(query)
+                        {
+                            continue;
+                        }
+                        count += 1;
+                        if !*exact {
+                            result["status"] = json!("partial");
+                            result["complete"] = json!(false);
+                            result["reason"] = json!("dynamic route or method");
+                        }
+                        if count <= offset || count > end {
+                            continue;
+                        }
+                        let mut item = self.item(path, "", "", *start);
+                        items.push(json!({"workspaceId":q["workspaceId"],"revision":q["revision"],"method":method,"direction":"call","path":url,"confidence":if *exact{"exact"}else{"inferred"},"uri":item["uri"].take(),"range":range(&self.texts[path],*start,*len)}))
+                    }
+                }
+            }
+            _ => {
+                result["status"] = json!("unsupported");
+                result["complete"] = json!(false)
+            }
+        }
+        if matches!(
+            q["operation"].as_str(),
+            Some("definition" | "implementation" | "typeDefinition" | "hover")
+        ) {
+            count = items.len();
+            items = items.into_iter().skip(offset).take(limit).collect()
+        }
+        if count > end {
+            result["nextCursor"] = json!(format!("{prefix}{end}"))
+        }
+        if result["status"] == "ok" && self.files.values().any(|f| f.incomplete) {
+            result["status"] = json!("partial");
+            result["complete"] = json!(false);
+            result["reason"] = json!("syntax or depth limit")
+        }
+        result["items"] = Value::Array(items);
+        result
+    }
+}

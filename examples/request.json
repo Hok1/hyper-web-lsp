@@ -1,0 +1,9 @@
+{
+  "contract": "H1",
+  "requestId": "demo",
+  "workspaceId": "W1",
+  "sessionId": "S1",
+  "revision": 7,
+  "operation": "routes",
+  "query": ""
+}
