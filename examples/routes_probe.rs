@@ -40,7 +40,7 @@ fn read(root: &Path, path: &Path, group: &str, files: &mut Files) {
     else {
         return;
     };
-    if !meta.is_file() || !matches!(group, "full" | "file") && group != ext {
+    if !meta.is_file() || !matches!(group, "full" | "file" | "sample") && group != ext {
         return;
     }
     assert!(path.canonicalize().unwrap().starts_with(root));
@@ -104,7 +104,10 @@ fn main() {
     let group = args[3].as_str();
     let disk = matches!(mode, "cached" | "cached-edit");
     assert!(matches!(mode, "shared" | "legacy") || disk);
-    assert!(matches!(group, "file" | "full" | "js" | "ts" | "vue"));
+    assert!(matches!(
+        group,
+        "file" | "full" | "js" | "ts" | "vue" | "sample"
+    ));
     let start = Instant::now();
     let mut files = Files::new();
     if group == "file" {
@@ -115,7 +118,14 @@ fn main() {
     let read_us = start.elapsed().as_micros();
     let count = files.len();
     assert_ne!(count, 0);
-    let api = base.join(API).unwrap().to_string();
+    let api = base
+        .join(if group == "sample" {
+            "src/api/system/user.js"
+        } else {
+            API
+        })
+        .unwrap()
+        .to_string();
     let edit = files.get(&api).map(|source| {
         assert!(source.contains("/system/user/list"));
         Change::Saved {
@@ -174,6 +184,10 @@ fn main() {
     if group == "full" {
         assert_eq!(count, 166);
         assert_eq!(first.len(), 121);
+    }
+    if group == "sample" {
+        assert_eq!(count, 4);
+        assert!(edit.is_some());
     }
     let mut update_us = None;
     if let Some(change) = edit
