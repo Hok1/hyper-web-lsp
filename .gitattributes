@@ -2,3 +2,5 @@
 *.md text eol=lf
 *.json text eol=lf
 *.rs text eol=lf
+tests/fixtures/ruoyi/src/** -text whitespace=cr-at-eol
+tests/fixtures/ruoyi/LICENSE -text

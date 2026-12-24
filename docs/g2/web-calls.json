@@ -1,0 +1,325 @@
+[
+  {
+    "workspaceId": "W1",
+    "revision": 7,
+    "method": "GET",
+    "path": "/system/user/list",
+    "confidence": "exact",
+    "direction": "call",
+    "uri": "file:///fixture/src/api/system/user.js",
+    "range": {
+      "start": {
+        "line": 6,
+        "character": 10
+      },
+      "end": {
+        "line": 6,
+        "character": 27
+      }
+    }
+  },
+  {
+    "workspaceId": "W1",
+    "revision": 7,
+    "method": "POST",
+    "path": "/system/user",
+    "confidence": "exact",
+    "direction": "call",
+    "uri": "file:///fixture/src/api/system/user.js",
+    "range": {
+      "start": {
+        "line": 23,
+        "character": 10
+      },
+      "end": {
+        "line": 23,
+        "character": 22
+      }
+    }
+  },
+  {
+    "workspaceId": "W1",
+    "revision": 7,
+    "method": "PUT",
+    "path": "/system/user",
+    "confidence": "exact",
+    "direction": "call",
+    "uri": "file:///fixture/src/api/system/user.js",
+    "range": {
+      "start": {
+        "line": 32,
+        "character": 10
+      },
+      "end": {
+        "line": 32,
+        "character": 22
+      }
+    }
+  },
+  {
+    "workspaceId": "W1",
+    "revision": 7,
+    "method": "PUT",
+    "path": "/system/user/resetPwd",
+    "confidence": "exact",
+    "direction": "call",
+    "uri": "file:///fixture/src/api/system/user.js",
+    "range": {
+      "start": {
+        "line": 53,
+        "character": 10
+      },
+      "end": {
+        "line": 53,
+        "character": 31
+      }
+    }
+  },
+  {
+    "workspaceId": "W1",
+    "revision": 7,
+    "method": "PUT",
+    "path": "/system/user/changeStatus",
+    "confidence": "exact",
+    "direction": "call",
+    "uri": "file:///fixture/src/api/system/user.js",
+    "range": {
+      "start": {
+        "line": 66,
+        "character": 10
+      },
+      "end": {
+        "line": 66,
+        "character": 35
+      }
+    }
+  },
+  {
+    "workspaceId": "W1",
+    "revision": 7,
+    "method": "PUT",
+    "path": "/system/user/authRole",
+    "confidence": "exact",
+    "direction": "call",
+    "uri": "file:///fixture/src/api/system/user.js",
+    "range": {
+      "start": {
+        "line": 123,
+        "character": 10
+      },
+      "end": {
+        "line": 123,
+        "character": 31
+      }
+    }
+  },
+  {
+    "workspaceId": "W1",
+    "revision": 7,
+    "method": "GET",
+    "path": "/system/user/deptTree",
+    "confidence": "exact",
+    "direction": "call",
+    "uri": "file:///fixture/src/api/system/user.js",
+    "range": {
+      "start": {
+        "line": 132,
+        "character": 10
+      },
+      "end": {
+        "line": 132,
+        "character": 31
+      }
+    }
+  },
+  {
+    "workspaceId": "W1",
+    "revision": 7,
+    "method": "GET",
+    "path": "/system/role/list",
+    "confidence": "exact",
+    "direction": "call",
+    "uri": "file:///fixture/src/api/system/role.js",
+    "range": {
+      "start": {
+        "line": 5,
+        "character": 10
+      },
+      "end": {
+        "line": 5,
+        "character": 27
+      }
+    }
+  },
+  {
+    "workspaceId": "W1",
+    "revision": 7,
+    "method": "POST",
+    "path": "/system/role",
+    "confidence": "exact",
+    "direction": "call",
+    "uri": "file:///fixture/src/api/system/role.js",
+    "range": {
+      "start": {
+        "line": 22,
+        "character": 10
+      },
+      "end": {
+        "line": 22,
+        "character": 22
+      }
+    }
+  },
+  {
+    "workspaceId": "W1",
+    "revision": 7,
+    "method": "PUT",
+    "path": "/system/role",
+    "confidence": "exact",
+    "direction": "call",
+    "uri": "file:///fixture/src/api/system/role.js",
+    "range": {
+      "start": {
+        "line": 31,
+        "character": 10
+      },
+      "end": {
+        "line": 31,
+        "character": 22
+      }
+    }
+  },
+  {
+    "workspaceId": "W1",
+    "revision": 7,
+    "method": "PUT",
+    "path": "/system/role/dataScope",
+    "confidence": "exact",
+    "direction": "call",
+    "uri": "file:///fixture/src/api/system/role.js",
+    "range": {
+      "start": {
+        "line": 40,
+        "character": 10
+      },
+      "end": {
+        "line": 40,
+        "character": 32
+      }
+    }
+  },
+  {
+    "workspaceId": "W1",
+    "revision": 7,
+    "method": "PUT",
+    "path": "/system/role/changeStatus",
+    "confidence": "exact",
+    "direction": "call",
+    "uri": "file:///fixture/src/api/system/role.js",
+    "range": {
+      "start": {
+        "line": 53,
+        "character": 10
+      },
+      "end": {
+        "line": 53,
+        "character": 35
+      }
+    }
+  },
+  {
+    "workspaceId": "W1",
+    "revision": 7,
+    "method": "GET",
+    "path": "/system/role/authUser/allocatedList",
+    "confidence": "exact",
+    "direction": "call",
+    "uri": "file:///fixture/src/api/system/role.js",
+    "range": {
+      "start": {
+        "line": 70,
+        "character": 10
+      },
+      "end": {
+        "line": 70,
+        "character": 45
+      }
+    }
+  },
+  {
+    "workspaceId": "W1",
+    "revision": 7,
+    "method": "GET",
+    "path": "/system/role/authUser/unallocatedList",
+    "confidence": "exact",
+    "direction": "call",
+    "uri": "file:///fixture/src/api/system/role.js",
+    "range": {
+      "start": {
+        "line": 79,
+        "character": 10
+      },
+      "end": {
+        "line": 79,
+        "character": 47
+      }
+    }
+  },
+  {
+    "workspaceId": "W1",
+    "revision": 7,
+    "method": "PUT",
+    "path": "/system/role/authUser/cancel",
+    "confidence": "exact",
+    "direction": "call",
+    "uri": "file:///fixture/src/api/system/role.js",
+    "range": {
+      "start": {
+        "line": 88,
+        "character": 10
+      },
+      "end": {
+        "line": 88,
+        "character": 38
+      }
+    }
+  },
+  {
+    "workspaceId": "W1",
+    "revision": 7,
+    "method": "PUT",
+    "path": "/system/role/authUser/cancelAll",
+    "confidence": "exact",
+    "direction": "call",
+    "uri": "file:///fixture/src/api/system/role.js",
+    "range": {
+      "start": {
+        "line": 97,
+        "character": 10
+      },
+      "end": {
+        "line": 97,
+        "character": 41
+      }
+    }
+  },
+  {
+    "workspaceId": "W1",
+    "revision": 7,
+    "method": "PUT",
+    "path": "/system/role/authUser/selectAll",
+    "confidence": "exact",
+    "direction": "call",
+    "uri": "file:///fixture/src/api/system/role.js",
+    "range": {
+      "start": {
+        "line": 106,
+        "character": 10
+      },
+      "end": {
+        "line": 106,
+        "character": 41
+      }
+    }
+  }
+]

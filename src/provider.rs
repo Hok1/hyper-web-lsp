@@ -57,7 +57,7 @@ impl LanguageProvider for WebProvider {
                 WorkspaceSymbol,
             ],
             config_version: 1,
-            index_version: 1,
+            index_version: 2,
         }
     }
     fn attach(&self, workspace: &str, _config: Value, lease_bytes: usize) -> Result<Handle> {

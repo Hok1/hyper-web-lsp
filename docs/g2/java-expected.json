@@ -1,0 +1,325 @@
+[
+  {
+    "workspaceId": "W1",
+    "revision": 7,
+    "method": "GET",
+    "path": "/system/user/list",
+    "confidence": "exact",
+    "direction": "definition",
+    "uri": "file:///fixture/ruoyi-admin/src/main/java/com/ruoyi/web/controller/system/SysUserController.java",
+    "range": {
+      "start": {
+        "line": 59,
+        "character": 17
+      },
+      "end": {
+        "line": 59,
+        "character": 22
+      }
+    }
+  },
+  {
+    "workspaceId": "W1",
+    "revision": 7,
+    "method": "POST",
+    "path": "/system/user",
+    "confidence": "exact",
+    "direction": "definition",
+    "uri": "file:///fixture/ruoyi-admin/src/main/java/com/ruoyi/web/controller/system/SysUserController.java",
+    "range": {
+      "start": {
+        "line": 123,
+        "character": 4
+      },
+      "end": {
+        "line": 123,
+        "character": 16
+      }
+    }
+  },
+  {
+    "workspaceId": "W1",
+    "revision": 7,
+    "method": "PUT",
+    "path": "/system/user",
+    "confidence": "exact",
+    "direction": "definition",
+    "uri": "file:///fixture/ruoyi-admin/src/main/java/com/ruoyi/web/controller/system/SysUserController.java",
+    "range": {
+      "start": {
+        "line": 150,
+        "character": 4
+      },
+      "end": {
+        "line": 150,
+        "character": 15
+      }
+    }
+  },
+  {
+    "workspaceId": "W1",
+    "revision": 7,
+    "method": "PUT",
+    "path": "/system/user/resetPwd",
+    "confidence": "exact",
+    "direction": "definition",
+    "uri": "file:///fixture/ruoyi-admin/src/main/java/com/ruoyi/web/controller/system/SysUserController.java",
+    "range": {
+      "start": {
+        "line": 193,
+        "character": 17
+      },
+      "end": {
+        "line": 193,
+        "character": 26
+      }
+    }
+  },
+  {
+    "workspaceId": "W1",
+    "revision": 7,
+    "method": "PUT",
+    "path": "/system/user/changeStatus",
+    "confidence": "exact",
+    "direction": "definition",
+    "uri": "file:///fixture/ruoyi-admin/src/main/java/com/ruoyi/web/controller/system/SysUserController.java",
+    "range": {
+      "start": {
+        "line": 208,
+        "character": 17
+      },
+      "end": {
+        "line": 208,
+        "character": 30
+      }
+    }
+  },
+  {
+    "workspaceId": "W1",
+    "revision": 7,
+    "method": "PUT",
+    "path": "/system/user/authRole",
+    "confidence": "exact",
+    "direction": "definition",
+    "uri": "file:///fixture/ruoyi-admin/src/main/java/com/ruoyi/web/controller/system/SysUserController.java",
+    "range": {
+      "start": {
+        "line": 237,
+        "character": 17
+      },
+      "end": {
+        "line": 237,
+        "character": 26
+      }
+    }
+  },
+  {
+    "workspaceId": "W1",
+    "revision": 7,
+    "method": "GET",
+    "path": "/system/user/deptTree",
+    "confidence": "exact",
+    "direction": "definition",
+    "uri": "file:///fixture/ruoyi-admin/src/main/java/com/ruoyi/web/controller/system/SysUserController.java",
+    "range": {
+      "start": {
+        "line": 250,
+        "character": 17
+      },
+      "end": {
+        "line": 250,
+        "character": 26
+      }
+    }
+  },
+  {
+    "workspaceId": "W1",
+    "revision": 7,
+    "method": "GET",
+    "path": "/system/role/list",
+    "confidence": "exact",
+    "direction": "definition",
+    "uri": "file:///fixture/ruoyi-admin/src/main/java/com/ruoyi/web/controller/system/SysRoleController.java",
+    "range": {
+      "start": {
+        "line": 56,
+        "character": 17
+      },
+      "end": {
+        "line": 56,
+        "character": 22
+      }
+    }
+  },
+  {
+    "workspaceId": "W1",
+    "revision": 7,
+    "method": "POST",
+    "path": "/system/role",
+    "confidence": "exact",
+    "direction": "definition",
+    "uri": "file:///fixture/ruoyi-admin/src/main/java/com/ruoyi/web/controller/system/SysRoleController.java",
+    "range": {
+      "start": {
+        "line": 90,
+        "character": 4
+      },
+      "end": {
+        "line": 90,
+        "character": 16
+      }
+    }
+  },
+  {
+    "workspaceId": "W1",
+    "revision": 7,
+    "method": "PUT",
+    "path": "/system/role",
+    "confidence": "exact",
+    "direction": "definition",
+    "uri": "file:///fixture/ruoyi-admin/src/main/java/com/ruoyi/web/controller/system/SysRoleController.java",
+    "range": {
+      "start": {
+        "line": 111,
+        "character": 4
+      },
+      "end": {
+        "line": 111,
+        "character": 15
+      }
+    }
+  },
+  {
+    "workspaceId": "W1",
+    "revision": 7,
+    "method": "PUT",
+    "path": "/system/role/dataScope",
+    "confidence": "exact",
+    "direction": "definition",
+    "uri": "file:///fixture/ruoyi-admin/src/main/java/com/ruoyi/web/controller/system/SysRoleController.java",
+    "range": {
+      "start": {
+        "line": 140,
+        "character": 17
+      },
+      "end": {
+        "line": 140,
+        "character": 27
+      }
+    }
+  },
+  {
+    "workspaceId": "W1",
+    "revision": 7,
+    "method": "PUT",
+    "path": "/system/role/changeStatus",
+    "confidence": "exact",
+    "direction": "definition",
+    "uri": "file:///fixture/ruoyi-admin/src/main/java/com/ruoyi/web/controller/system/SysRoleController.java",
+    "range": {
+      "start": {
+        "line": 153,
+        "character": 17
+      },
+      "end": {
+        "line": 153,
+        "character": 30
+      }
+    }
+  },
+  {
+    "workspaceId": "W1",
+    "revision": 7,
+    "method": "GET",
+    "path": "/system/role/authUser/allocatedList",
+    "confidence": "exact",
+    "direction": "definition",
+    "uri": "file:///fixture/ruoyi-admin/src/main/java/com/ruoyi/web/controller/system/SysRoleController.java",
+    "range": {
+      "start": {
+        "line": 187,
+        "character": 17
+      },
+      "end": {
+        "line": 187,
+        "character": 40
+      }
+    }
+  },
+  {
+    "workspaceId": "W1",
+    "revision": 7,
+    "method": "GET",
+    "path": "/system/role/authUser/unallocatedList",
+    "confidence": "exact",
+    "direction": "definition",
+    "uri": "file:///fixture/ruoyi-admin/src/main/java/com/ruoyi/web/controller/system/SysRoleController.java",
+    "range": {
+      "start": {
+        "line": 199,
+        "character": 17
+      },
+      "end": {
+        "line": 199,
+        "character": 42
+      }
+    }
+  },
+  {
+    "workspaceId": "W1",
+    "revision": 7,
+    "method": "PUT",
+    "path": "/system/role/authUser/cancel",
+    "confidence": "exact",
+    "direction": "definition",
+    "uri": "file:///fixture/ruoyi-admin/src/main/java/com/ruoyi/web/controller/system/SysRoleController.java",
+    "range": {
+      "start": {
+        "line": 212,
+        "character": 17
+      },
+      "end": {
+        "line": 212,
+        "character": 33
+      }
+    }
+  },
+  {
+    "workspaceId": "W1",
+    "revision": 7,
+    "method": "PUT",
+    "path": "/system/role/authUser/cancelAll",
+    "confidence": "exact",
+    "direction": "definition",
+    "uri": "file:///fixture/ruoyi-admin/src/main/java/com/ruoyi/web/controller/system/SysRoleController.java",
+    "range": {
+      "start": {
+        "line": 223,
+        "character": 17
+      },
+      "end": {
+        "line": 223,
+        "character": 36
+      }
+    }
+  },
+  {
+    "workspaceId": "W1",
+    "revision": 7,
+    "method": "PUT",
+    "path": "/system/role/authUser/selectAll",
+    "confidence": "exact",
+    "direction": "definition",
+    "uri": "file:///fixture/ruoyi-admin/src/main/java/com/ruoyi/web/controller/system/SysRoleController.java",
+    "range": {
+      "start": {
+        "line": 234,
+        "character": 17
+      },
+      "end": {
+        "line": 234,
+        "character": 36
+      }
+    }
+  }
+]

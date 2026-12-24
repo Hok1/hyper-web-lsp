@@ -30,7 +30,7 @@ fn open(root: &Path, owner: &str) -> Option<Index> {
         return None;
     }
     let dir = home
-        .join("hyper-web-lsp/v2")
+        .join("hyper-web-lsp/v3")
         .join(format!("{:016x}", digest(owner)));
     let ancestor = dir.ancestors().find(|p| p.exists())?.canonicalize().ok()?;
     if ancestor.starts_with(root) {
@@ -73,7 +73,7 @@ pub fn reconcile(
     let mut index = open(root, &owner);
     let snap = index.as_ref().and_then(|db| db.snapshot().ok());
     let rev = snap.as_ref().map_or(0, |s| s.revision);
-    let manifest = format!("{owner}#web-files-v2");
+    let manifest = format!("{owner}#web-files-v3");
     let previous: BTreeMap<String, u64> = snap
         .as_ref()
         .and_then(|s| s.get(&manifest).ok())

@@ -121,6 +121,7 @@ impl Project {
         let end = offset.saturating_add(limit);
         let mut items = vec![];
         let mut count = 0usize;
+        let mut trace = Resolution::default();
         match q["operation"].as_str() {
             Some("workspaceSymbol" | "documentSymbol") => {
                 let needle = q["query"].as_str().unwrap_or("").to_lowercase();
@@ -148,7 +149,7 @@ impl Project {
                 ) else {
                     return fail("error");
                 };
-                items = self.definition(path, line as usize, col as usize);
+                items = self.definition_with_trace(path, line as usize, col as usize, &mut trace);
                 if matches!(
                     q["operation"].as_str(),
                     Some("implementation" | "typeDefinition" | "hover")
@@ -180,7 +181,7 @@ impl Project {
                             }
                             Some("typeDefinition") => {
                                 if let Some(ty) = ty {
-                                    items = self.resolve(&source, ty, true, &mut BTreeSet::new())
+                                    items = self.resolve(&source, ty, true, &mut trace)
                                 }
                             }
                             _ => {
@@ -189,7 +190,7 @@ impl Project {
                                         return fail("cancelled");
                                     }
                                     for (name, class, start) in &f.implements {
-                                        if self.resolve(p, name, true, &mut BTreeSet::new())
+                                        if self.resolve(p, name, true, &mut Resolution::default())
                                             == [t.clone()]
                                         {
                                             items.push(self.item(p, class, "class", *start))
@@ -212,16 +213,14 @@ impl Project {
                         if cancelled() {
                             return fail("cancelled");
                         }
-                        let mut bindings = BTreeMap::new();
+
                         for (start, id) in &file.words {
                             if target["name"] != *id && !file.imports.contains_key(id) {
                                 continue;
                             }
-                            let linked = bindings.entry(id).or_insert_with(|| {
-                                let defs = self.resolve(p, id, true, &mut BTreeSet::new());
-                                defs.len() == 1 && defs[0] == target
-                            });
-                            if !*linked {
+                            let mut probe = Resolution::default();
+                            let defs = self.binding(p, id, *start, &mut probe);
+                            if probe.incomplete || defs.len() != 1 || defs[0] != target {
                                 continue;
                             }
                             let mut item = self.item(p, id, "reference", *start);
@@ -294,10 +293,18 @@ impl Project {
         if count > end {
             result["nextCursor"] = json!(format!("{prefix}{end}"))
         }
-        if result["status"] == "ok" && self.files.values().any(|f| f.incomplete) {
+        let gap = match q["operation"].as_str() {
+            Some("workspaceSymbol" | "references" | "routes" | "implementation") => {
+                self.files.values().any(|f| f.incomplete)
+            }
+            Some("documentSymbol") => self.files.get(path).is_none_or(|f| f.incomplete),
+            _ => trace.incomplete,
+        };
+        if result["status"] == "ok" && gap {
             result["status"] = json!("partial");
             result["complete"] = json!(false);
-            result["reason"] = json!("syntax or depth limit")
+            result["reason"] =
+                json!("incomplete syntax, traversal limit or unavailable module on query path")
         }
         result["items"] = Value::Array(items);
         result

@@ -11,6 +11,7 @@ use url::Url;
 #[cfg_attr(feature = "persistent", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Default, Clone)]
 struct File {
+    scopes: BTreeMap<usize, std::ops::Range<usize>>,
     router: Vec<(std::ops::Range<usize>, String)>,
     incomplete: bool,
     types: BTreeMap<String, String>,
@@ -162,6 +163,25 @@ fn scan(f: &mut File, n: Node, s: &str, base: usize, depth: u16) {
                                 ))
                             }
                         }
+                    }
+                }
+                if n.kind() == "variable_declarator"
+                    && n.parent()
+                        .is_some_and(|p| p.kind() == "lexical_declaration")
+                {
+                    let mut ancestor = n.parent();
+                    while let Some(scope) = ancestor {
+                        if matches!(
+                            scope.kind(),
+                            "statement_block" | "for_statement" | "for_in_statement"
+                        ) {
+                            f.scopes.insert(
+                                base + x.start_byte(),
+                                base + scope.start_byte()..base + scope.end_byte(),
+                            );
+                            break;
+                        }
+                        ancestor = scope.parent();
                     }
                 }
                 f.symbols.push((
@@ -430,41 +450,72 @@ impl Project {
             })
             .collect()
     }
-    fn resolve(
-        &self,
-        path: &str,
-        name: &str,
-        local: bool,
-        seen: &mut BTreeSet<(String, String)>,
-    ) -> Vec<Value> {
-        if seen.len() >= 128 || !seen.insert((path.into(), name.into())) {
+    fn binding(&self, path: &str, id: &str, byte: usize, trace: &mut Resolution) -> Vec<Value> {
+        let file = &self.files[path];
+        trace.incomplete |= file.incomplete;
+        let mut best = usize::MAX;
+        let mut hits = vec![];
+        for (name, kind, start, _) in &file.symbols {
+            if name != id {
+                continue;
+            }
+            if let Some(scope) = file.scopes.get(start)
+                && scope.contains(&byte)
+                && scope.len() <= best
+            {
+                if scope.len() < best {
+                    hits.clear();
+                    best = scope.len()
+                }
+                hits.push(self.item(path, name, kind, *start))
+            }
+        }
+        if hits.is_empty() {
+            self.resolve(path, id, true, trace)
+        } else {
+            hits
+        }
+    }
+    fn resolve(&self, path: &str, name: &str, local: bool, trace: &mut Resolution) -> Vec<Value> {
+        if trace.seen.len() >= 128 {
+            trace.incomplete = true;
+            return vec![];
+        }
+        if !trace.seen.insert((path.into(), name.into(), local)) {
             return vec![];
         }
         let f = &self.files[path];
+        trace.incomplete |= f.incomplete;
         let mut out = vec![];
         for (id, kind, start, export) in &f.symbols {
-            if id == name && (local || *export) {
+            if id == name && !f.scopes.contains_key(start) && (local || *export) {
                 out.push(self.item(path, id, kind, *start))
             }
         }
         if local {
             if let Some((spec, target)) = f.imports.get(name) {
-                for m in self.modules(path, spec, f.type_imports.contains(name)) {
-                    out.extend(self.resolve(&m, target, false, seen))
+                let modules = self.modules(path, spec, f.type_imports.contains(name));
+                trace.incomplete |= modules.is_empty();
+                for m in modules {
+                    out.extend(self.resolve(&m, target, false, trace))
                 }
             }
         } else if let Some((src, target)) = f.exports.get(name) {
             if src.is_empty() {
-                out.extend(self.resolve(path, target, true, seen))
+                out.extend(self.resolve(path, target, true, trace))
             } else {
-                for m in self.modules(path, src, false) {
-                    out.extend(self.resolve(&m, target, false, seen))
+                let modules = self.modules(path, src, false);
+                trace.incomplete |= modules.is_empty();
+                for m in modules {
+                    out.extend(self.resolve(&m, target, false, trace))
                 }
             }
         } else if out.is_empty() && name != "default" {
             for spec in &f.stars {
-                for m in self.modules(path, spec, false) {
-                    out.extend(self.resolve(&m, name, false, seen))
+                let modules = self.modules(path, spec, false);
+                trace.incomplete |= modules.is_empty();
+                for m in modules {
+                    out.extend(self.resolve(&m, name, false, trace))
                 }
             }
         }
@@ -479,6 +530,15 @@ impl Project {
         json!({"uri":uri.as_str(),"name":name,"kind":kind,"providerId":"web","confidence":"exact","range":range(&self.texts[path],start,name.len())})
     }
     pub fn definition(&self, path: &str, line: usize, col: usize) -> Vec<Value> {
+        self.definition_with_trace(path, line, col, &mut Resolution::default())
+    }
+    fn definition_with_trace(
+        &self,
+        path: &str,
+        line: usize,
+        col: usize,
+        trace: &mut Resolution,
+    ) -> Vec<Value> {
         let Some(f) = self.files.get(path) else {
             return vec![];
         };
@@ -487,7 +547,7 @@ impl Project {
         };
         for (span, id) in &f.router {
             if span.contains(&byte) {
-                let mut hits = self.resolve(path, id, true, &mut BTreeSet::new());
+                let mut hits = self.binding(path, id, byte, trace);
                 for item in &mut hits {
                     item["confidence"] = json!("inferred")
                 }
@@ -496,8 +556,8 @@ impl Project {
         }
         for (offset, id) in &f.words {
             if (*offset..*offset + id.len()).contains(&byte) {
-                let mut hits = self.resolve(path, id, true, &mut BTreeSet::new());
-                if hits.len() > 1 || f.incomplete {
+                let mut hits = self.binding(path, id, byte, trace);
+                if hits.len() > 1 || trace.incomplete {
                     for x in &mut hits {
                         x["confidence"] = json!("inferred")
                     }
@@ -536,3 +596,9 @@ fn byte_at(s: &str, line: usize, col: usize) -> Option<usize> {
 
 mod provider;
 pub use provider::{WebProvider, create_provider};
+
+#[derive(Default)]
+struct Resolution {
+    seen: BTreeSet<(String, String, bool)>,
+    incomplete: bool,
+}
