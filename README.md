@@ -15,7 +15,7 @@ cargo run --release --locked --offline -- query --root examples/users --request 
 cargo run --release --locked --offline -- --stdio
 ```
 
-最后一条启动使用 Content-Length 帧的 JSON-RPC 服务，等待客户端输入。stdio 只声明定义和全文同步，支持打开、全文修改、携带文本的保存、关闭、shutdown 与 exit。初始化时用本地目录的 file URI 作为 rootUri。只返回完整且 exact 的定义。CLI 每次重新建索引，index 输出文件数和耗时，不产生磁盘缓存。日志与协议输出分离。
+最后一条启动使用 Content-Length 帧的 JSON-RPC 服务，等待客户端输入。stdio 只声明定义和全文同步，支持打开、全文修改、携带文本的保存、关闭、shutdown 与 exit。初始化时用本地目录的 file URI 作为 rootUri。只返回完整且 exact 的定义。index 输出文件数、复用数和分段耗时。日志与协议输出分离。
 
 ## 最小例子
 
@@ -27,7 +27,7 @@ cargo test --offline --locked --test process cli_h1_document
 cargo test --offline --locked --test process stdio_vue
 ```
 
-库调用使用 `Project::default()` 的虚拟根 file:///fixture/ 或 `Project::at` 的目录 URL。由调用者提供已授权、根内、使用正斜杠的相对路径。通过 put 输入快照、bind 绑定工作区及 revision、open/close 管理会话文本，最后调用 query。每个根独立创建 Project，不能用 bind 在根间迁移。CLI 单次调用只回显请求身份，不能证明外部 revision 有效。接入 Core 前，宿主仍需核对权限和提交时版本。
+库调用使用 `Project::default()` 的虚拟根 file:///fixture/ 或 `Project::at` 的目录 URL。由调用者提供已授权、根内、使用正斜杠的相对路径。通过 put 输入快照、bind 绑定工作区及 revision、open/close 管理会话文本，最后调用 query。每个根独立创建 Project，不能用 bind 在根间迁移。CLI 单次调用只回显请求身份，不能证明外部 revision 有效。嵌入场景使用下面的 Core Provider。
 
 ## 能力与限制
 
@@ -38,11 +38,32 @@ cargo test --offline --locked --test process stdio_vue
 | Vue 与 React | script/setup、methods、模板指令与插值、PascalCase 标签、JSX 标识符、静态 path/component 候选 | 模板提取是启发式的，复杂嵌套、作用域插槽、宏、异步组件和动态路由可能漏查。前端路由不混入 HTTP |
 | H1 预览 | definition、hover、documentSymbol、workspaceSymbol、显式 typeDefinition、implementation、references、routes | 显式 implements 和静态引用标为 partial。歧义降级为 inferred。解析错误可能使整个查询 partial。未实现完整类型检查、补全或重构 |
 | HTTP | fetch、axios 常见方法、request 配置对象、简单拼接和字面量模板 | 保留共享夹具的原文查询串，查询过滤忽略查询串和片段。未知方法 ANY，动态路径降级。未跟踪客户端实例、跨文件常量或任意封装。匹配后端由 Desktop 负责 |
-| 资源 | 跳过隐藏项、dist、build、target、node_modules 和符号链接，检查规范路径。CLI 单文件上限 1 MB，读取总量 8 MB | 字节上限不能替代内存租约。根扫描同步，无后台监听、持久缓存、增量校准或并发取消。暂勿用于不可信可并发改写的根目录 |
+| 资源 | 跳过隐藏项、dist、build、target、node_modules 和符号链接，检查规范路径。CLI 单文件上限 1 MB，读取总量 8 MB | 字节上限不能替代内存租约。独立扫描最多 12 个并发读取，仍需遍历所有文件。stdio 不支持执行中取消。暂勿用于不可信可并发改写的根目录 |
 
 ## 契约与验证
 
-本仓使用 [H1 文档快照](docs/CORE_REVISION)，适配代码集中在 [adapter.rs](src/adapter.rs)。等待 Core G0 的签名、版本与精确 SHA 后再绑定 create_provider 和正式传输层。当前 JSON 接口仅供本仓开发，禁止当作稳定跨仓 ABI。
+已固定 [Core G0](docs/CORE_REVISION) 的 `c3364269ae39f4f2d31e91491e23af947de7364d`，default-features=false。H1 仍为草案。首次构建需能拉取该 Git 提交，已有完整 Cargo 缓存时可以离线运行。
+
+### 嵌入式接入
+
+[真实宿主接口用例](tests/g0.rs) 和 [可运行的保存示例](examples/core_save.rs) 使用 Core 的 HostServices、LanguageProvider、Request、Delivery、Cancellation 和 Route。每个授权根创建一个 provider，传入 `create_provider(host, json!({"rootUri":"file:///fixture/"}))`，目录 URI 必须以斜杠结束。随后 attach 绑定工作区和字节租约，apply 交给宿主处理，使用 collect 查询，关闭时 release。实例只缓存一个会话，同一会话复查文件内容后复用语法结果。宿主仍须控制权限、变更来源及租约。Core 的 Page 只能承载导航 Item，独立的 routes 方法返回 Core Route，超过一页时报告 Partial。hover 暂仅本地 JSON 可用。
+
+```sh
+cargo run --example core_save --release --locked --offline
+cargo test --test g0 --locked --offline
+```
+
+### 可选持久索引
+
+独立进程默认只使用内存。启用 persistent 后使用 Core SQLite Index 和 Fact::Extension，不直接管理数据库。仅将磁盘文件的派生结果写入应用缓存，里面可能有符号、导入和 URL 原文。不要将缓存目录设在被分析项目中。可通过 HYPER_WEB_CACHE_DIR 指定独立绝对目录，否则依次使用 LOCALAPPDATA、XDG_CACHE_HOME 或 HOME/.cache，子目录为 hyper-web-lsp/v2。按规范根隔离，每库上限 100 MB。缓存不可用时继续内存分析，index 返回 persistent=false。开发时可换用空目录重建。
+
+```sh
+cargo build --release --features persistent --locked --offline
+cargo run --release --features persistent --locked --offline -- index --root examples/users --json
+cargo test --workspace --features persistent --locked --offline
+```
+
+每次启动会重新读取文件并比较内容指纹，只解析变化的源文件。索引命令可用清单校准，查询时还会核对派生记录。删除和更新在同一事务提交。包配置和按需声明重新读取。没有文件监听或跨进程未保存文本。独立命令行和 stdio 继续使用本地协议适配，Core Provider 只使用注入的宿主。
 
 ```sh
 cargo fmt --all -- --check
@@ -50,4 +71,4 @@ cargo clippy --workspace --all-targets --locked --offline -- -D warnings
 cargo test --workspace --locked --offline
 ```
 
-在 Windows x64 上先构建 release，再运行 `pwsh -NoProfile -File scripts/measure.ps1`。脚本在 target 下生成一次性样本，报告写入 target/measurements.json。详见[交接回执](docs/README.md)、[验收要求](docs/acceptance.md)、[第三方依赖](THIRD_PARTY.md)及 [MIT 许可](LICENSE)。
+在 Windows x64 上先启用 persistent 构建 release，再运行 `pwsh -NoProfile -File scripts/measure.ps1`。脚本在 target 下生成一次性样本，报告写入 target/measurements.json。详见[交接回执](docs/README.md)、[验收要求](docs/acceptance.md)、[第三方依赖](THIRD_PARTY.md)及 [MIT 许可](LICENSE)。

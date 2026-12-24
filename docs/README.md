@@ -86,3 +86,50 @@ H1 尚未冻结，开发可先使用 [契约](contract.md) 和 [示例](fixtures
 两版首次索引均超过 3 / 20 秒门禁。第二版首次分别为 9.20 / 111.24 秒，复读明显更快。未分离文件系统、系统安全软件和解析成本，不归因于单一因素。第二版 10,000 文件三轮定义 P95 为 0.64–1.61 ms，最高私有采样值 15.43 MB。仅对该短文件样本有效。
 
 第一版 exe 5,430,272 字节，PowerShell Compress-Archive ZIP 1,329,427 字节。第二版 exe 5,447,168 字节，SHA256 为 `8AF316FA1650FC26425EA9A0C8D0A38118A293C9B18B2C1CE3DA30070241771C`，ZIP 1,337,422 字节。压缩测试只含 exe，未制作发行包。依赖清单见 [THIRD_PARTY](../THIRD_PARTY.md)，发布前仍需审核并附完整许可文本。
+
+## Web G0 交付回执 · 2026-12-24
+
+**本轮代码基线**为 Hok1/hyper-web-lsp main `697eb3be725f121a35153d58f9e6ca8a61e16690`，crate 0.1.0。Core 0.1.0 精确锁定 `c3364269ae39f4f2d31e91491e23af947de7364d`，default-features=false。Cargo.lock SHA256 为 `67329EF016BA0B8C939D8018D3F16110C3B74BFAF36D4886A6790D6B63591893`。本仓 contract.md、fixtures.json 与所锁 Core 的文件哈希相同，H1 仍为草案。只在本仓本地提交。
+
+### 接入与复现
+
+- [Provider](../src/provider.rs) 通过 Core LanguageProvider、HostServices、Delivery 和租约执行六种导航操作。[Core 集成测试](../tests/g0.rs) 验证 Vue、React、共享 HTTP 夹具、未保存文本隔离、旧版本、按需声明和租约释放。运行中取消在宿主第二次读取时触发，断言停止后续读取、只结束一次且无 items。未验证单个大文件解析途中抢占、stdio 的 $/cancelRequest 或并发调度压力。
+- 默认嵌入构建不启用 SQLite。启用 persistent 的独立进程使用 Core Index、Fact::Extension 和单事务 replace，按根存储派生文件与内容指纹。启动复读磁盘，比较内容后只重解析变化的源文件。未将会话覆盖写入缓存。无缓存权限或写入失败时降级到内存。索引命令复用指纹清单，实际查询还校验记录。全局淘汰与持久宿主绑定由 Core/宿主协调。
+- Windows 11 10.0.26300 x64，i5-12500H，rustc 与 cargo 1.97.1，Clippy 0.1.97，rustfmt 1.9.0。以下命令均已执行成功，默认 29 个、persistent 30 个集成测试，未另设单元或文档测试。Linux、macOS、远程 CI 未运行。
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --locked --offline -- -D warnings
+cargo clippy --workspace --all-targets --locked --offline --features persistent -- -D warnings
+cargo test --workspace --offline --locked
+cargo test --workspace --offline --locked --features persistent
+cargo build --lib --release --offline --locked --no-default-features
+cargo build --release --offline --locked --example core_save
+cargo build --release --offline --locked --features persistent
+pwsh -NoProfile -File scripts/measure.ps1
+```
+
+[Core 保存示例](../examples/core_save.rs) 构建后运行三次。每轮使用 10,000 个已在内存中的 TS 文件，初次定义 372.55–471.88 ms，再执行 30 次 Change::Saved 并验证新名称，三轮保存到定义 P95 为 35.51、23.37、44.31 ms。[原始数据](reports/core-save.jsonl) 不含磁盘读写。嵌入端复用一个会话，仍须列举宿主快照并核对内容，未实现常数时间更新。
+
+### 首次索引与校准
+
+早期 9.20 / 111.24 秒记录保留在上节。加计时后，串行版 3e911f0 在新生成的 1,000 文件上用时 12.759 秒，其中扫描 178.668 ms、读取 12465.671 ms、解析 114.842 ms，复读 90.464 ms。首次文件读取占主导，未分离具体操作系统或安全软件成本。独立模式改用有界读取后，[d9c503f](reports/d9c503f.json) 万文件首次 13.80–18.04 秒，但 CLI 峰值最高 36.19 MB。[fb2bb49](reports/optimized.json) 将路径核对移入读取阶段，限制最多 12 个读取线程，无声明依赖时建库逐文件丢弃解析结果，峰值降到 17.84 MB。
+
+[最终数据](reports/697eb3b.json) 每轮生成独立根和空索引，初次解析数必须等于文件数。每个短文件含单个函数与 fetch，未清系统缓存。scan 包括枚举和排序，read 包括路径核对，persist 包括缓存打开、指纹、派生数据序列化和提交。复读与修改均另起 CLI 全量校准，分别检查零个和一个文件重解析。stdio 再次启动后连续 100 次查询同一处定义。沿用上节约 40 ms 非共享驻留页采样，峰值可能漏采，未扣 Desktop 基线。时间单位 ms，内存单位十进制 MB。
+
+|文件|轮次|首次总计|扫描|读取|解析|持久化|无变化|修改一份|stdio 重启|定义 P95|CLI 峰值|stdio 峰值|
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+|1000|1|1116.47|4.57|1001.93|32.88|77.07|40.78|51.94|140.71|2.92|3.59|2.80|
+|1000|2|849.12|6.05|693.34|48.25|101.45|45.81|54.33|132.36|2.55|3.53|2.76|
+|1000|3|521.53|6.05|405.23|38.24|71.99|43.27|54.39|164.97|2.36|3.55|2.75|
+|10000|1|14895.00|36.15|13698.93|399.35|760.56|501.63|520.16|1358.93|1.81|18.57|19.46|
+|10000|2|13066.17|45.74|12100.68|398.36|521.36|386.91|438.01|1065.28|1.41|15.20|19.59|
+|10000|3|11442.85|33.72|10639.04|280.68|489.38|381.47|399.22|791.78|0.75|15.47|19.52|
+
+该样本首次 1k/10k 均低于 3/20 秒，无变化校准低于 1 秒。10k 修改后 CLI 校准一轮 520.16 ms 超过 500 ms，仍需优化。首次 10k 约 92%–93% 的耗时在路径核对和读取。Windows persistent exe 7,469,056 字节，ZIP 2,406,278 字节，exe SHA256 为 `531B8E89C8C3D091B13F7B4FB1937787336ED9A33528BD0A4E23264DF9408F91`。该采样没有覆盖真实大型工程、依赖压力、安装包增量或 Desktop 全局门禁。
+
+### 待 Core 协调
+
+1. Page.items 仅支持 Item。需要确认 Route、hover 内容、部分结果与分页的正式交付方式。当前 WebProvider::routes 返回 Core Route 集合，超页返回 Partial，不虚构 Item。stdio 和 CLI 仍使用 Web 本地适配。
+2. 需要统一根 URI 与 attach 配置、租约核算和会话释放信号。现阶段根 URI 在 create_provider 的只读配置传入，宿主须为每个授权根单独创建实例。租约覆盖估算值，不能代表进程内存硬上限。
+3. 宿主需提供按路径的变更集、可靠的失效和持久索引读取接口。当前独立模式使用 Core Index，嵌入模式仅缓存受租约约束的单会话快照，不直接访问宿主数据库。G0 仍需跨仓联调再冻结。
