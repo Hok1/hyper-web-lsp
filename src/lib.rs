@@ -507,12 +507,16 @@ impl Project {
         }
         out
     }
-    fn item(&self, path: &str, name: &str, kind: &str, start: usize) -> Value {
+    fn file_url(&self, path: &str) -> Url {
         let mut uri = self.root.clone();
         uri.path_segments_mut()
             .unwrap()
             .pop_if_empty()
             .extend(path.split('/'));
+        uri
+    }
+    fn item(&self, path: &str, name: &str, kind: &str, start: usize) -> Value {
+        let uri = self.file_url(path);
         json!({"uri":uri.as_str(),"name":name,"kind":kind,"providerId":"web","confidence":"exact","range":range(&self.texts[path],start,name.len())})
     }
     pub fn definition(&self, path: &str, line: usize, col: usize) -> Vec<Value> {

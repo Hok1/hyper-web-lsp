@@ -1,0 +1,121 @@
+profile,stage,mode,group,round,attach_us,cold_us,files,hot_us,pages,read_us,reason,routes,shared_peak_lease,shared_retained,signature,update_us,peak_working_set,cold_calls,hot_total,updated_total
+debug,before,legacy,file,1,199,6525,1,1376,1,321,dynamic route or method,14,,,4c95d552e55ab537,5644,7712768,,,
+debug,before,legacy,file,2,160,5306,1,1174,1,378,dynamic route or method,14,,,4c95d552e55ab537,3437,7720960,,,
+debug,before,legacy,file,3,110,3926,1,685,1,212,dynamic route or method,14,,,4c95d552e55ab537,3336,7729152,,,
+debug,before,shared,file,1,279,5847,1,878,1,217,dynamic route or method,14,24000000,12515,4c95d552e55ab537,5455,8142848,1,1,2
+debug,before,shared,file,2,241,5299,1,909,1,207,dynamic route or method,14,24000000,12515,4c95d552e55ab537,5387,8167424,1,1,2
+debug,before,shared,file,3,248,5406,1,868,1,214,dynamic route or method,14,24000000,12515,4c95d552e55ab537,6194,8130560,1,1,2
+debug,before,legacy,full,1,109,807390,166,13508,1,44478,dynamic route or method,121,,,40227a051559c8bc,24569,16048128,,,
+debug,before,legacy,full,2,126,799755,166,11435,1,53390,dynamic route or method,121,,,40227a051559c8bc,19986,16039936,,,
+debug,before,legacy,full,3,105,849408,166,13891,1,47123,dynamic route or method,121,,,40227a051559c8bc,16397,16044032,,,
+debug,before,shared,full,1,2495,1065347,166,45397,1,52970,dynamic route or method,121,25915737,1916888,40227a051559c8bc,45285,18227200,3150,3150,3151
+debug,before,shared,full,2,1435,1052685,166,47592,1,34224,dynamic route or method,121,25915737,1916888,40227a051559c8bc,53711,18034688,3150,3150,3151
+debug,before,shared,full,3,1407,1046437,166,43346,1,41370,dynamic route or method,121,25915737,1916888,40227a051559c8bc,42950,18042880,3150,3150,3151
+debug,before,legacy,js,1,94,193125,69,7186,1,23029,dynamic route or method,120,,,8326f30c525cf7e2,10526,10190848,,,
+debug,before,legacy,js,2,107,214622,69,7625,1,24228,dynamic route or method,120,,,8326f30c525cf7e2,10214,10133504,,,
+debug,before,legacy,js,3,104,219528,69,10376,1,26464,dynamic route or method,120,,,8326f30c525cf7e2,11664,10133504,,,
+debug,before,shared,js,1,666,353171,69,18590,1,35153,dynamic route or method,120,24670354,671932,8326f30c525cf7e2,24022,11354112,69,69,70
+debug,before,shared,js,2,1069,387573,69,21691,1,39673,dynamic route or method,120,24670354,671932,8326f30c525cf7e2,27989,11407360,69,69,70
+debug,before,shared,js,3,642,330210,69,19617,1,31931,dynamic route or method,120,24670354,671932,8326f30c525cf7e2,27391,11296768,69,69,70
+debug,before,legacy,ts,1,126,885,1,126,1,25858,,1,,,acd478017dd4e38a,,7467008,,,
+debug,before,legacy,ts,2,114,788,1,119,1,23469,,1,,,acd478017dd4e38a,,7467008,,,
+debug,before,legacy,ts,3,146,1766,1,305,1,28560,,1,,,acd478017dd4e38a,,7471104,,,
+debug,before,shared,ts,1,284,1153,1,153,1,22066,,1,24000000,1150,acd478017dd4e38a,,7827456,1,1,1
+debug,before,shared,ts,2,299,1154,1,140,1,25147,,1,24000000,1150,acd478017dd4e38a,,7815168,1,1,1
+debug,before,shared,ts,3,355,1152,1,141,1,22495,,1,24000000,1150,acd478017dd4e38a,,7786496,1,1,1
+debug,before,legacy,vue,1,634,489151,96,4596,1,35771,"incomplete syntax, traversal limit or unavailable module on query path",0,,,d1fba762150c532c,,13860864,,,
+debug,before,legacy,vue,2,132,487520,96,4041,1,28027,"incomplete syntax, traversal limit or unavailable module on query path",0,,,d1fba762150c532c,,13889536,,,
+debug,before,legacy,vue,3,116,551170,96,3918,1,30251,"incomplete syntax, traversal limit or unavailable module on query path",0,,,d1fba762150c532c,,13819904,,,
+debug,before,shared,vue,1,834,708133,96,23141,1,29227,"incomplete syntax, traversal limit or unavailable module on query path",0,25242693,1243806,d1fba762150c532c,,15085568,3080,3080,3080
+debug,before,shared,vue,2,863,716301,96,22486,1,26872,"incomplete syntax, traversal limit or unavailable module on query path",0,25242693,1243806,d1fba762150c532c,,15097856,3080,3080,3080
+debug,before,shared,vue,3,866,767352,96,30423,1,29365,"incomplete syntax, traversal limit or unavailable module on query path",0,25242693,1243806,d1fba762150c532c,,15261696,3080,3080,3080
+debug,after,legacy,file,1,166,6255,1,970,1,363,dynamic route or method,14,,,4c95d552e55ab537,4786,7737344,,,
+debug,after,legacy,file,2,150,5678,1,865,1,427,dynamic route or method,14,,,4c95d552e55ab537,4742,7737344,,,
+debug,after,legacy,file,3,165,5688,1,813,1,391,dynamic route or method,14,,,4c95d552e55ab537,4900,7741440,,,
+debug,after,shared,file,1,244,8796,1,1147,1,183,dynamic route or method,14,24000000,12515,4c95d552e55ab537,7387,8122368,1,1,2
+debug,after,shared,file,2,469,9031,1,1193,1,423,dynamic route or method,14,24000000,12515,4c95d552e55ab537,7707,8138752,1,1,2
+debug,after,shared,file,3,370,8558,1,1164,1,371,dynamic route or method,14,24000000,12515,4c95d552e55ab537,7317,8118272,1,1,2
+debug,after,legacy,full,1,145,110977,166,17129,1,79824,dynamic route or method,121,,,40227a051559c8bc,17863,12922880,,,
+debug,after,legacy,full,2,135,115774,166,18477,1,67778,dynamic route or method,121,,,40227a051559c8bc,19273,12922880,,,
+debug,after,legacy,full,3,141,108157,166,18050,1,79208,dynamic route or method,121,,,40227a051559c8bc,18048,12918784,,,
+debug,after,shared,full,1,2124,159172,166,23269,1,76626,dynamic route or method,121,24184112,185263,40227a051559c8bc,28659,13381632,112,112,113
+debug,after,shared,full,2,2078,156335,166,15929,1,76503,dynamic route or method,121,24184112,185263,40227a051559c8bc,16334,13373440,112,112,113
+debug,after,shared,full,3,2177,145343,166,13024,1,74102,dynamic route or method,121,24184112,185263,40227a051559c8bc,20987,13422592,112,112,113
+debug,after,legacy,js,1,136,53833,69,5063,1,56315,dynamic route or method,120,,,8326f30c525cf7e2,14067,9236480,,,
+debug,after,legacy,js,2,90,51649,69,5291,1,48579,dynamic route or method,120,,,8326f30c525cf7e2,11618,9236480,,,
+debug,after,legacy,js,3,88,57714,69,6183,1,50377,dynamic route or method,120,,,8326f30c525cf7e2,12293,9293824,,,
+debug,after,shared,js,1,1010,104865,69,12756,1,45317,dynamic route or method,120,24135780,148295,8326f30c525cf7e2,18161,9666560,23,23,24
+debug,after,shared,js,2,589,96402,69,13260,1,51765,dynamic route or method,120,24135780,148295,8326f30c525cf7e2,17146,9625600,23,23,24
+debug,after,shared,js,3,1014,95949,69,6253,1,57927,dynamic route or method,120,24135780,148295,8326f30c525cf7e2,18383,9662464,23,23,24
+debug,after,legacy,ts,1,231,1708,1,237,1,43096,,1,,,acd478017dd4e38a,,7483392,,,
+debug,after,legacy,ts,2,160,1237,1,239,1,44309,,1,,,acd478017dd4e38a,,7462912,,,
+debug,after,legacy,ts,3,155,1183,1,226,1,46328,,1,,,acd478017dd4e38a,,7512064,,,
+debug,after,shared,ts,1,382,1497,1,258,1,45833,,1,24000000,1150,acd478017dd4e38a,,7823360,1,1,1
+debug,after,shared,ts,2,401,1502,1,217,1,43264,,1,24000000,1150,acd478017dd4e38a,,7823360,1,1,1
+debug,after,shared,ts,3,379,1407,1,227,1,42811,,1,24000000,1150,acd478017dd4e38a,,7823360,1,1,1
+debug,after,legacy,vue,1,142,87579,96,10025,1,61390,"incomplete syntax, traversal limit or unavailable module on query path",0,,,d1fba762150c532c,,11898880,,,
+debug,after,legacy,vue,2,145,88222,96,9438,1,63267,"incomplete syntax, traversal limit or unavailable module on query path",0,,,d1fba762150c532c,,11821056,,,
+debug,after,legacy,vue,3,149,87942,96,9373,1,36886,"incomplete syntax, traversal limit or unavailable module on query path",0,,,d1fba762150c532c,,11800576,,,
+debug,after,shared,vue,1,1587,106231,96,11362,1,64702,"incomplete syntax, traversal limit or unavailable module on query path",0,24075079,91296,d1fba762150c532c,,12165120,236,236,236
+debug,after,shared,vue,2,1470,111771,96,11446,1,61468,"incomplete syntax, traversal limit or unavailable module on query path",0,24075079,91296,d1fba762150c532c,,12197888,236,236,236
+debug,after,shared,vue,3,1378,103035,96,12042,1,62349,"incomplete syntax, traversal limit or unavailable module on query path",0,24075079,91296,d1fba762150c532c,,12197888,236,236,236
+release,before,legacy,file,1,43,2079,1,294,1,250,dynamic route or method,14,,,4c95d552e55ab537,1440,6287360,,,
+release,before,legacy,file,2,25,1300,1,145,1,158,dynamic route or method,14,,,4c95d552e55ab537,932,6283264,,,
+release,before,legacy,file,3,24,1320,1,140,1,173,dynamic route or method,14,,,4c95d552e55ab537,907,6299648,,,
+release,before,shared,file,1,146,1877,1,186,1,174,dynamic route or method,14,24000000,12515,4c95d552e55ab537,1403,6520832,1,1,2
+release,before,shared,file,2,103,2009,1,194,1,187,dynamic route or method,14,24000000,12515,4c95d552e55ab537,1504,6541312,1,1,2
+release,before,shared,file,3,84,1864,1,199,1,175,dynamic route or method,14,24000000,12515,4c95d552e55ab537,1442,6520832,1,1,2
+release,before,legacy,full,1,25,200015,166,1957,1,38522,dynamic route or method,121,,,40227a051559c8bc,2428,13455360,,,
+release,before,legacy,full,2,43,207560,166,2009,1,44085,dynamic route or method,121,,,40227a051559c8bc,2519,13418496,,,
+release,before,legacy,full,3,28,201921,166,2082,1,38294,dynamic route or method,121,,,40227a051559c8bc,2731,13381632,,,
+release,before,shared,full,1,402,311271,166,6990,1,51009,dynamic route or method,121,25915737,1916888,40227a051559c8bc,8153,15458304,3150,3150,3151
+release,before,shared,full,2,216,267958,166,8817,1,35198,dynamic route or method,121,25915737,1916888,40227a051559c8bc,8090,15462400,3150,3150,3151
+release,before,shared,full,3,227,261117,166,6743,1,33128,dynamic route or method,121,25915737,1916888,40227a051559c8bc,7446,15491072,3150,3150,3151
+release,before,legacy,js,1,25,57444,69,1430,1,26950,dynamic route or method,120,,,8326f30c525cf7e2,2196,8409088,,,
+release,before,legacy,js,2,25,55027,69,1347,1,24738,dynamic route or method,120,,,8326f30c525cf7e2,2157,8425472,,,
+release,before,legacy,js,3,24,59668,69,1371,1,25071,dynamic route or method,120,,,8326f30c525cf7e2,2182,8421376,,,
+release,before,shared,js,1,125,76336,69,2609,1,23392,dynamic route or method,120,24670354,671932,8326f30c525cf7e2,3885,9551872,69,69,70
+release,before,shared,js,2,128,76101,69,2614,1,23996,dynamic route or method,120,24670354,671932,8326f30c525cf7e2,4088,9551872,69,69,70
+release,before,shared,js,3,138,79206,69,2879,1,23910,dynamic route or method,120,24670354,671932,8326f30c525cf7e2,3923,9453568,69,69,70
+release,before,legacy,ts,1,24,406,1,28,1,18229,,1,,,acd478017dd4e38a,,6209536,,,
+release,before,legacy,ts,2,24,545,1,84,1,19276,,1,,,acd478017dd4e38a,,6213632,,,
+release,before,legacy,ts,3,25,392,1,27,1,20425,,1,,,acd478017dd4e38a,,6144000,,,
+release,before,shared,ts,1,86,517,1,41,1,19678,,1,24000000,1150,acd478017dd4e38a,,6361088,1,1,1
+release,before,shared,ts,2,82,483,1,35,1,19514,,1,24000000,1150,acd478017dd4e38a,,6361088,1,1,1
+release,before,shared,ts,3,84,507,1,36,1,19164,,1,24000000,1150,acd478017dd4e38a,,6332416,1,1,1
+release,before,legacy,vue,1,29,130986,96,577,1,29052,"incomplete syntax, traversal limit or unavailable module on query path",0,,,d1fba762150c532c,,11292672,,,
+release,before,legacy,vue,2,25,128944,96,701,1,29399,"incomplete syntax, traversal limit or unavailable module on query path",0,,,d1fba762150c532c,,11419648,,,
+release,before,legacy,vue,3,24,130650,96,542,1,27366,"incomplete syntax, traversal limit or unavailable module on query path",0,,,d1fba762150c532c,,11300864,,,
+release,before,shared,vue,1,163,175254,96,3303,1,25545,"incomplete syntax, traversal limit or unavailable module on query path",0,25242693,1243806,d1fba762150c532c,,12410880,3080,3080,3080
+release,before,shared,vue,2,178,165722,96,3055,1,25975,"incomplete syntax, traversal limit or unavailable module on query path",0,25242693,1243806,d1fba762150c532c,,12591104,3080,3080,3080
+release,before,shared,vue,3,145,171638,96,3032,1,25762,"incomplete syntax, traversal limit or unavailable module on query path",0,25242693,1243806,d1fba762150c532c,,12455936,3080,3080,3080
+release,after,legacy,file,1,41,1908,1,156,1,376,dynamic route or method,14,,,4c95d552e55ab537,1258,6283264,,,
+release,after,legacy,file,2,30,1797,1,176,1,295,dynamic route or method,14,,,4c95d552e55ab537,1457,6279168,,,
+release,after,legacy,file,3,33,1826,1,164,1,334,dynamic route or method,14,,,4c95d552e55ab537,1305,6287360,,,
+release,after,shared,file,1,122,2624,1,230,1,316,dynamic route or method,14,24000000,12515,4c95d552e55ab537,1946,6488064,1,1,2
+release,after,shared,file,2,117,2490,1,182,1,298,dynamic route or method,14,24000000,12515,4c95d552e55ab537,1847,6483968,1,1,2
+release,after,shared,file,3,117,1803,1,104,1,343,dynamic route or method,14,24000000,12515,4c95d552e55ab537,1138,6483968,1,1,2
+release,after,legacy,full,1,37,26283,166,2938,1,70062,dynamic route or method,121,,,40227a051559c8bc,3924,10498048,,,
+release,after,legacy,full,2,35,26858,166,3080,1,56962,dynamic route or method,121,,,40227a051559c8bc,3910,10452992,,,
+release,after,legacy,full,3,35,27649,166,2321,1,66543,dynamic route or method,121,,,40227a051559c8bc,3839,10452992,,,
+release,after,shared,full,1,325,35474,166,3297,1,64496,dynamic route or method,121,24184112,185263,40227a051559c8bc,4905,10747904,112,112,113
+release,after,shared,full,2,336,34236,166,3298,1,72170,dynamic route or method,121,24184112,185263,40227a051559c8bc,4878,10788864,112,112,113
+release,after,shared,full,3,329,36873,166,3534,1,63984,dynamic route or method,121,24184112,185263,40227a051559c8bc,5312,10719232,112,112,113
+release,after,legacy,js,1,38,16388,69,1380,1,49480,dynamic route or method,120,,,8326f30c525cf7e2,2520,7675904,,,
+release,after,legacy,js,2,35,16177,69,1390,1,49293,dynamic route or method,120,,,8326f30c525cf7e2,2466,7540736,,,
+release,after,legacy,js,3,36,16517,69,1430,1,45876,dynamic route or method,120,,,8326f30c525cf7e2,2447,7553024,,,
+release,after,shared,js,1,213,25957,69,1750,1,54338,dynamic route or method,120,24135780,148295,8326f30c525cf7e2,3588,7843840,23,23,24
+release,after,shared,js,2,192,24648,69,1740,1,52605,dynamic route or method,120,24135780,148295,8326f30c525cf7e2,3459,7852032,23,23,24
+release,after,shared,js,3,195,24773,69,1767,1,52456,dynamic route or method,120,24135780,148295,8326f30c525cf7e2,3562,7843840,23,23,24
+release,after,legacy,ts,1,36,555,1,38,1,41713,,1,,,acd478017dd4e38a,,6115328,,,
+release,after,legacy,ts,2,39,570,1,36,1,38729,,1,,,acd478017dd4e38a,,6213632,,,
+release,after,legacy,ts,3,35,544,1,36,1,43396,,1,,,acd478017dd4e38a,,6213632,,,
+release,after,shared,ts,1,132,711,1,45,1,33923,,1,24000000,1150,acd478017dd4e38a,,6410240,1,1,1
+release,after,shared,ts,2,117,642,1,42,1,43871,,1,24000000,1150,acd478017dd4e38a,,6414336,1,1,1
+release,after,shared,ts,3,138,671,1,53,1,42821,,1,24000000,1150,acd478017dd4e38a,,6348800,1,1,1
+release,after,legacy,vue,1,31,18476,96,1582,1,61758,"incomplete syntax, traversal limit or unavailable module on query path",0,,,d1fba762150c532c,,9641984,,,
+release,after,legacy,vue,2,37,18422,96,1531,1,55884,"incomplete syntax, traversal limit or unavailable module on query path",0,,,d1fba762150c532c,,9641984,,,
+release,after,legacy,vue,3,37,17575,96,1508,1,55925,"incomplete syntax, traversal limit or unavailable module on query path",0,,,d1fba762150c532c,,9633792,,,
+release,after,shared,vue,1,251,23048,96,1656,1,54182,"incomplete syntax, traversal limit or unavailable module on query path",0,24075079,91296,d1fba762150c532c,,9879552,236,236,236
+release,after,shared,vue,2,167,22448,96,1632,1,46824,"incomplete syntax, traversal limit or unavailable module on query path",0,24075079,91296,d1fba762150c532c,,9887744,236,236,236
+release,after,shared,vue,3,241,23626,96,1598,1,59967,"incomplete syntax, traversal limit or unavailable module on query path",0,24075079,91296,d1fba762150c532c,,9871360,236,236,236

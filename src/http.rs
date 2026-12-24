@@ -1,4 +1,26 @@
 use super::*;
+
+// Necessary condition only. Keep in sync with the exact callee spellings in call().
+// Accept comments, optional chaining, generics, template expressions and broken syntax.
+// A longer identifier such as requestAnimationFrame cannot be an exact callee.
+pub(super) fn may_call(s: &str) -> bool {
+    ["request", "axios", "fetch"].iter().any(|word| {
+        s.match_indices(word).any(|(start, _)| {
+            !matches!(
+                s.as_bytes().get(start + word.len()),
+                Some(b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_' | b'$')
+            )
+        })
+    })
+}
+
+pub(super) fn matches_query(url: &str, query: &str) -> bool {
+    url.split(['?', '#'])
+        .next()
+        .unwrap_or_default()
+        .contains(query)
+}
+
 fn literal(n: Node, s: &str) -> Option<String> {
     let raw = &s[n.byte_range()];
     match n.kind() {

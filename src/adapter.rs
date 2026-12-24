@@ -254,14 +254,10 @@ impl Project {
                     if cancelled() {
                         return fail("cancelled");
                     }
+                    let uri = std::cell::OnceCell::new();
                     for (method, url, start, len, exact) in &f.calls {
                         let query = q["query"].as_str().unwrap_or("");
-                        if !url
-                            .split(['?', '#'])
-                            .next()
-                            .unwrap_or_default()
-                            .contains(query)
-                        {
+                        if !http::matches_query(url, query) {
                             continue;
                         }
                         count += 1;
@@ -273,8 +269,8 @@ impl Project {
                         if count <= offset || count > end {
                             continue;
                         }
-                        let mut item = self.item(path, "", "", *start);
-                        items.push(json!({"workspaceId":q["workspaceId"],"revision":q["revision"],"method":method,"direction":"call","path":url,"confidence":if *exact{"exact"}else{"inferred"},"uri":item["uri"].take(),"range":range(&self.texts[path],*start,*len)}))
+                        let uri = uri.get_or_init(|| self.file_url(path));
+                        items.push(json!({"workspaceId":q["workspaceId"],"revision":q["revision"],"method":method,"direction":"call","path":url,"confidence":if *exact{"exact"}else{"inferred"},"uri":uri.as_str(),"range":range(&self.texts[path],*start,*len)}))
                     }
                 }
             }

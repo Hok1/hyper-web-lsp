@@ -343,3 +343,140 @@ fn unsaved_new_file_is_enumerated_only_in_its_own_session() {
     assert_eq!(names(&a, &h, "A"), ["Left"]);
     assert!(h.read("B", URI).is_err());
 }
+
+fn route_request(h: &Handle, needle: &str) -> Request {
+    serde_json::from_value(json!({
+        "contract":"H1","requestId":"first","workspaceId":"W",
+        "sessionId":"A","revision":h.revision(),"operation":"routes",
+        "query":needle,"limit":200
+    }))
+    .unwrap()
+}
+
+#[test]
+fn routes_defer_unrelated_files_without_losing_dynamic_hits() {
+    let rt = Runtime::new("W", ROOT, Arc::new(Budget::new(8_000_000))).unwrap();
+    let web = WebAnalysis::install(&rt, ROOT, 2_000_000).unwrap();
+    let (p, h) = connect(&rt, &web, "A");
+    rt.apply(&[
+        put(
+            "api.js",
+            include_str!("fixtures/ruoyi/src/api/system/user.js"),
+        ),
+        put(
+            "widget.vue",
+            "<script>export function draw(){requestAnimationFrame(draw)}</script>",
+        ),
+        put("local.ts", "export const hidden=42"),
+        put("b.ts", "fetch('/system/user/list', {method: verb});"),
+    ])
+    .unwrap();
+    let c = Cancellation::default();
+    let mut request = route_request(&h, "/");
+    let first = p.routes_page(&h, &request, &c).unwrap();
+    assert_eq!(first.status, Status::Partial);
+    assert!(!first.complete);
+    let hits: Vec<_> = first
+        .items
+        .iter()
+        .filter(|r| r.path == "/system/user/list")
+        .collect();
+    assert_eq!(hits.len(), 2);
+    assert_eq!(hits[0].method, "GET");
+    assert_eq!(hits[0].confidence, Confidence::Exact);
+    assert_eq!(hits[0].range.start.line, 6);
+    assert_eq!(hits[1].method, "ANY");
+    assert_eq!(hits[1].confidence, Confidence::Inferred);
+    assert_eq!(web.parses(), 2);
+    rt.apply(&[put("local.ts", "export const hidden=43")])
+        .unwrap();
+    request.revision = h.revision();
+    assert_eq!(
+        p.routes_page(&h, &request, &c).unwrap().items.len(),
+        first.items.len()
+    );
+    assert_eq!(web.parses(), 2);
+    rt.apply(&[put(
+        "local.ts",
+        "export const hidden=43; axios.get('/added')",
+    )])
+    .unwrap();
+    request.revision = h.revision();
+    assert!(
+        p.routes_page(&h, &request, &c)
+            .unwrap()
+            .items
+            .iter()
+            .any(|r| r.path == "/added")
+    );
+    assert_eq!(web.parses(), 3);
+    assert!(
+        symbols(&p, &h, "A")
+            .items
+            .iter()
+            .any(|i| i.name == "hidden")
+    );
+    assert_eq!(web.parses(), 4);
+}
+
+#[test]
+fn route_filter_keeps_syntax_gap_and_vue_expressions() {
+    let rt = Runtime::new("W", ROOT, Arc::new(Budget::new(8_000_000))).unwrap();
+    let web = WebAnalysis::install(&rt, ROOT, 2_000_000).unwrap();
+    let (p, h) = connect(&rt, &web, "A");
+    rt.apply(&[
+        put(
+            "a.vue",
+            r#"<template><button @click="fetch('/static/a')"/></template>"#,
+        ),
+        put(
+            "b.ts",
+            "request /*gap*/ ({url:'/dynamic',method:runtime}); axios.get<string>('/static/b')",
+        ),
+        put("bad.js", "const broken = ;"),
+    ])
+    .unwrap();
+    let c = Cancellation::default();
+    let mut r = route_request(&h, "/static/");
+    let first = p.routes_page(&h, &r, &c).unwrap();
+    assert_eq!(first.status, Status::Partial);
+    assert!(!first.complete);
+    assert_eq!(
+        first
+            .items
+            .iter()
+            .map(|item| item.path.as_str())
+            .collect::<Vec<_>>(),
+        ["/static/a", "/static/b"]
+    );
+    assert!(first.reason.unwrap().contains("syntax"));
+    rt.apply(&[put("bad.js", "const fixed = true")]).unwrap();
+    r.revision = h.revision();
+    let second = p.routes_page(&h, &r, &c).unwrap();
+    assert_eq!(second.status, Status::Ok);
+    assert!(second.complete);
+    r.query = Some("/dynamic".into());
+    let dynamic = p.routes_page(&h, &r, &c).unwrap();
+    assert_eq!(dynamic.status, Status::Partial);
+    assert_eq!(dynamic.items[0].method, "ANY");
+}
+
+#[test]
+fn route_scan_keeps_declaration_reachability() {
+    let rt = Runtime::new("W", ROOT, Arc::new(Budget::new(8_000_000))).unwrap();
+    let web = WebAnalysis::install(&rt, ROOT, 2_000_000).unwrap();
+    let (p, h) = connect(&rt, &web, "A");
+    rt.apply(&[
+        put("use.ts", "import type {T} from './dep'; export type X=T"),
+        put("dep.d.ts", "export interface T {"),
+        put("caller.ts", "axios.post('/static', data)"),
+    ])
+    .unwrap();
+    let c = Cancellation::default();
+    let r = route_request(&h, "/");
+    let page = p.routes_page(&h, &r, &c).unwrap();
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.status, Status::Partial);
+    assert!(!page.complete);
+    assert_eq!(web.parses(), 3);
+}

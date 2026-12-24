@@ -256,6 +256,46 @@ impl WebProvider {
         uris.sort_unstable();
         uris.dedup();
         let mut declarations = std::collections::BTreeMap::new();
+        // A declaration file can be reached through imports in an otherwise
+        // unrelated file. Keep the existing binding walk for such inventories.
+        let defer = r.operation == Operation::Routes
+            && !uris.iter().any(|uri| {
+                uri.ends_with(".d.ts")
+                    || (uri.contains('%')
+                        && project
+                            .relative(uri)
+                            .is_some_and(|path| path.ends_with(".d.ts")))
+            });
+        let mut pending = Vec::new();
+        let mut load = |project: &mut Project,
+                        path: &str,
+                        uri: &str,
+                        s: Snapshot|
+         -> std::result::Result<(), Status> {
+            if c.cancelled() {
+                return Err(Status::Cancelled);
+            }
+            // Recheck every host snapshot. Never reuse bindings from another session.
+            if let Some(binding) = &self.shared
+                && !path.ends_with(".json")
+                && !path.ends_with(".yaml")
+            {
+                let file = binding.file(uri, c, defer)?;
+                project.record_input(path, &s.text);
+                project.files.insert(path.into(), file.into());
+                project.texts.insert(path.into(), s.text);
+            } else if let Some(prev) = prior.as_mut()
+                && prev.texts.get(path) == Some(&s.text)
+                && let Some(file) = prev.files.remove(path)
+            {
+                project.record_input(path, &s.text);
+                project.files.insert(path.into(), file);
+                project.texts.insert(path.into(), s.text);
+            } else {
+                project.put(path, &s.text)
+            }
+            Ok(())
+        };
         let mut read =
             |project: &mut Project, path: &str, uri: &str| -> std::result::Result<(), Status> {
                 if c.cancelled() {
@@ -276,26 +316,15 @@ impl WebProvider {
                 left = left
                     .checked_sub(s.text.len().saturating_mul(8).saturating_add(1024))
                     .ok_or(Status::BudgetExceeded)?;
-                // Recheck every host snapshot. Never reuse bindings from another session.
-                if let Some(binding) = &self.shared
+                if defer
                     && !path.ends_with(".json")
                     && !path.ends_with(".yaml")
+                    && !crate::http::may_call(&s.text)
                 {
-                    let file = binding.file(uri, c)?;
-                    project.record_input(path, &s.text);
-                    project.files.insert(path.into(), file.into());
-                    project.texts.insert(path.into(), s.text);
-                } else if let Some(prev) = prior.as_mut()
-                    && prev.texts.get(path) == Some(&s.text)
-                    && let Some(file) = prev.files.remove(path)
-                {
-                    project.record_input(path, &s.text);
-                    project.files.insert(path.into(), file);
-                    project.texts.insert(path.into(), s.text);
-                } else {
-                    project.put(path, &s.text)
+                    pending.push((path.to_owned(), uri.to_owned(), s));
+                    return Ok(());
                 }
-                Ok(())
+                load(project, path, uri, s)
             };
         for uri in uris {
             if c.cancelled() {
@@ -323,6 +352,29 @@ impl WebProvider {
             let available = declarations.keys().cloned().collect();
             for path in project.needed_declarations(&available) {
                 read(&mut project, &path, &declarations[&path])?
+            }
+        }
+        // A matching dynamic call takes precedence over syntax gaps on every
+        // page. Otherwise check non-callers until the first syntax gap. Only
+        // then is the Partial reason fixed independently of remaining syntax.
+        if !pending.is_empty() {
+            let needle = r.query.as_deref().unwrap_or("");
+            let mut partial = project.files.values().any(|file| {
+                file.incomplete
+                    || file.calls.iter().any(|(_, url, _, _, exact)| {
+                        !*exact && crate::http::matches_query(url, needle)
+                    })
+            });
+            for (path, uri, snap) in pending {
+                if c.cancelled() {
+                    return Err(Status::Cancelled);
+                }
+                if partial {
+                    project.record_input(&path, &snap.text);
+                } else {
+                    load(&mut project, &path, &uri, snap)?;
+                    partial = project.files.get(&path).is_some_and(|file| file.incomplete);
+                }
             }
         }
         drop(prior);

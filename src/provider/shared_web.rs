@@ -112,8 +112,29 @@ impl Binding {
                 _ => Status::Error,
             })
     }
-    pub fn file(&self, uri: &str, c: &Cancellation) -> std::result::Result<crate::File, Status> {
+    pub fn file(
+        &self,
+        uri: &str,
+        c: &Cancellation,
+        routes_only: bool,
+    ) -> std::result::Result<crate::File, Status> {
         let data = self.facts(uri, c)?;
+        if routes_only {
+            // Decode only the route projection of the same immutable record.
+            // Never retain this incomplete File in the navigation cache.
+            #[derive(serde::Deserialize)]
+            struct Calls {
+                incomplete: bool,
+                calls: Vec<(String, String, usize, usize, bool)>,
+            }
+            let (part, _): (Calls, serde::de::IgnoredAny) =
+                serde_json::from_slice(data.as_slice()).map_err(|_| Status::Error)?;
+            return Ok(crate::File {
+                calls: part.calls,
+                incomplete: part.incomplete,
+                ..Default::default()
+            });
+        }
         let (file, _): (crate::File, serde::de::IgnoredAny) =
             serde_json::from_slice(data.as_slice()).map_err(|_| Status::Error)?;
         Ok(file)
