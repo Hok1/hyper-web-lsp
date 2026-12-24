@@ -816,39 +816,50 @@ fn cross<'a>(
 }
 
 type Modules<'a, 'b> = BTreeMap<&'a str, (&'a Document, &'a View<'b>)>;
-fn resolve_export<'a, 'b>(
-    project: &crate::Project,
-    modules: &Modules<'a, 'b>,
-    available: &std::collections::BTreeSet<String>,
-    source: &str,
-    spec: &str,
-    id: &str,
+type Origin<'a, 'b> = (&'a Document, &'a View<'b>, &'a Declaration);
+
+struct ExportSearch<'s, 'a, 'b> {
+    project: &'s crate::Project,
+    modules: &'s Modules<'a, 'b>,
+    available: &'s std::collections::BTreeSet<String>,
     type_ok: bool,
-) -> Option<(&'a Document, &'a View<'b>, &'a Declaration)> {
-    let mut path = source;
-    let mut next = spec;
-    let mut name = id;
-    let mut seen = std::collections::BTreeSet::new();
-    for _ in 0..32 {
-        let targets = project.candidates(path, next, true, Some(available));
+    remaining: usize,
+}
+
+impl<'a, 'b> ExportSearch<'_, 'a, 'b> {
+    // Ok(None) proves absence. A missing input, cycle, conflict or exhausted
+    // search must instead invalidate the whole proof, including sibling hits.
+    fn find(
+        &mut self,
+        source: &str,
+        spec: &str,
+        id: &str,
+        depth: usize,
+    ) -> std::result::Result<Option<Origin<'a, 'b>>, ()> {
+        if depth >= 32 || self.remaining == 0 {
+            return Err(());
+        }
+        self.remaining -= 1;
+        let targets = self
+            .project
+            .candidates(source, spec, true, Some(self.available));
         let [target] = targets.as_slice() else {
-            return None;
+            return Err(());
         };
-        let (k, (doc, v)) = modules.get_key_value(target.as_str())?;
-        path = k;
-        if (!type_ok && v.type_exports.contains(name)) || v.gap || !seen.insert((path, name)) {
-            return None;
+        let (path, &(doc, v)) = self.modules.get_key_value(target.as_str()).ok_or(())?;
+        if v.gap || (!self.type_ok && v.type_exports.contains(id)) {
+            return Err(());
         }
-        let export = v.imports.exports.get(name);
-        if export.is_some() && v.exported.iter().any(|i| v.rows[*i].name == name) {
-            return None;
+        let export = v.imports.exports.get(id);
+        if export.is_some() && v.exported.iter().any(|i| v.rows[*i].name == id) {
+            return Err(());
         }
+        let mut name = id;
         if let Some((src, target)) = export {
-            name = target;
             if !src.is_empty() {
-                next = src;
-                continue;
+                return self.find(path, src, target, depth + 1)?.map(Some).ok_or(());
             }
+            name = target;
         }
         let mut matches = v
             .rows
@@ -859,30 +870,57 @@ fn resolve_export<'a, 'b>(
             if matches.next().is_some()
                 || v.excluded.contains(&i)
                 || v.imports.imports.contains_key(name)
+                || v.namespaces.contains_key(name)
                 || (export.is_none() && !v.exported.contains(&i))
             {
-                return None;
+                return Err(());
             }
-            return Some((doc, v, d));
+            return Ok(Some((doc, v, d)));
         }
         if export.is_some() {
-            if !type_ok && v.imports.type_imports.contains(name) {
-                return None;
+            if !self.type_ok && v.imports.type_imports.contains(name) {
+                return Err(());
             }
-            let (src, target) = v.imports.imports.get(name)?;
-            next = src;
-            name = target;
-        } else {
-            let [src] = v.imports.stars.as_slice() else {
-                return None;
-            };
-            if name == "default" {
-                return None;
-            }
-            next = src;
+            let (src, target) = v.imports.imports.get(name).ok_or(())?;
+            return self.find(path, src, target, depth + 1)?.map(Some).ok_or(());
         }
+        if name == "default" {
+            return Ok(None);
+        }
+        let mut origin: Option<Origin<'a, 'b>> = None;
+        for src in &v.imports.stars {
+            if let Some(hit) = self.find(path, src, name, depth + 1)? {
+                if let Some(prior) = origin
+                    && (prior.0 != hit.0 || prior.2.symbol_id != hit.2.symbol_id)
+                {
+                    return Err(());
+                }
+                origin = Some(hit);
+            }
+        }
+        Ok(origin)
     }
-    None
+}
+
+fn resolve_export<'a, 'b>(
+    project: &crate::Project,
+    modules: &Modules<'a, 'b>,
+    available: &std::collections::BTreeSet<String>,
+    source: &str,
+    spec: &str,
+    id: &str,
+    type_ok: bool,
+) -> Option<Origin<'a, 'b>> {
+    ExportSearch {
+        project,
+        modules,
+        available,
+        type_ok,
+        remaining: 64,
+    }
+    .find(source, spec, id, 0)
+    .ok()
+    .flatten()
 }
 
 fn primitive(s: &str) -> bool {
