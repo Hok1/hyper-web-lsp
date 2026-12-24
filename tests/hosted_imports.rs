@@ -378,3 +378,36 @@ fn namespace_override_needs_one_static_value_import() {
         }
     }
 }
+
+#[test]
+fn star_exports_need_one_proven_origin() {
+    for (right, expected) in [
+        ("export interface Other {}", 1),
+        ("export {I} from './base'", 1),
+        ("export interface I {}", 0),
+        ("export * from './missing'", 0),
+        ("export * from './index'", 0),
+        ("export {Missing as I} from './base'", 0),
+    ] {
+        let (p, h) = setup(&[
+            ("base.ts", "export interface I {}"),
+            ("left.ts", "export {I} from './base'"),
+            ("right.ts", right),
+            (
+                "index.ts",
+                "export * from './left'; export * from './right'",
+            ),
+            (
+                "impl.ts",
+                "import {I} from './index'; class Impl implements I {}",
+            ),
+        ]);
+        let v = Hosted::new(&h, "S", &|| 1, Some(&p));
+        let hits = links(&v, "impl.ts");
+        assert_eq!(hits.len(), expected, "{right}");
+        assert_eq!(links(&v, "base.ts").len(), expected, "{right}");
+        if expected == 1 {
+            assert_eq!(hits[0].target.document, doc("base.ts"));
+        }
+    }
+}
