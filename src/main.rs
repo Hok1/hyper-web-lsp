@@ -30,11 +30,12 @@ fn run() -> io::Result<()> {
         return Err(invalid());
     }
     let start = std::time::Instant::now();
-    let p = load(Path::new(&root.ok_or_else(invalid)?))?;
+    let mut stats = Stats::default();
+    let p = load(Path::new(&root.ok_or_else(invalid)?), &mut stats)?;
     if op == "index" {
         println!(
             "{}",
-            json!({"status":"ok","files":p.file_count(),"elapsedMicros":start.elapsed().as_micros()})
+            json!({"status":"ok","files":p.file_count(),"parsed":stats.parsed,"reused":stats.reused,"scanUs":stats.scan,"readUs":stats.read,"parseUs":stats.parse,"persistUs":stats.persist,"elapsedMicros":start.elapsed().as_micros()})
         );
         return Ok(());
     }
@@ -59,7 +60,17 @@ fn main() {
         std::process::exit(1)
     }
 }
-fn load(root: &Path) -> io::Result<Project> {
+#[derive(Default)]
+struct Stats {
+    scan: u128,
+    read: u128,
+    parse: u128,
+    persist: u128,
+    parsed: usize,
+    reused: usize,
+}
+fn load(root: &Path, stats: &mut Stats) -> io::Result<Project> {
+    let scan = std::time::Instant::now();
     let root = root.canonicalize()?;
     let url = Url::from_directory_path(&root).map_err(|_| invalid())?;
     let mut p = Project::at(url);
@@ -108,15 +119,27 @@ fn load(root: &Path) -> io::Result<Project> {
                 declarations.insert(rel);
                 continue;
             }
-            p.put(&rel, &read_source(&path, &mut remaining)?)
+            let start = std::time::Instant::now();
+            let source = read_source(&path, &mut remaining)?;
+            stats.read += start.elapsed().as_micros();
+            let start = std::time::Instant::now();
+            p.put(&rel, &source);
+            stats.parse += start.elapsed().as_micros();
         }
     }
     for rel in p.needed_declarations(&declarations) {
         let path = root.join(&rel).canonicalize()?;
         if path.starts_with(&root) {
-            p.put(&rel, &read_source(&path, &mut remaining)?)
+            let start = std::time::Instant::now();
+            let source = read_source(&path, &mut remaining)?;
+            stats.read += start.elapsed().as_micros();
+            let start = std::time::Instant::now();
+            p.put(&rel, &source);
+            stats.parse += start.elapsed().as_micros();
         }
     }
+    stats.scan = scan.elapsed().as_micros() - stats.read - stats.parse;
+    stats.parsed = p.file_count();
     Ok(p)
 }
 fn read_source(path: &Path, remaining: &mut u64) -> io::Result<String> {
@@ -171,7 +194,7 @@ fn stdio() -> io::Result<()> {
                     .and_then(|s| Url::parse(s).ok())
                     .and_then(|u| u.to_file_path().ok());
                 project = Some(if let Some(root) = root {
-                    load(&root)?
+                    load(&root, &mut Stats::default())?
                 } else {
                     Project::default()
                 });

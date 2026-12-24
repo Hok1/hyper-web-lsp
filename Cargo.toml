@@ -5,7 +5,12 @@ edition = "2024"
 license = "MIT"
 publish = false
 
+[features]
+default = []
+persistent = ["hyper-lsp-core/sqlite"]
+
 [dependencies]
+hyper-lsp-core = { git = "https://github.com/Hok1/hyper-lsp-core", rev = "c3364269ae39f4f2d31e91491e23af947de7364d", default-features = false }
 percent-encoding = "2"
 regex = "1"
 serde_json = "1"
@@ -16,3 +21,4 @@ url = "2"
 [profile.release]
 strip = true
 lto = "thin"
+

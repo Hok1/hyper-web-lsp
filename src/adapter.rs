@@ -33,6 +33,9 @@ impl Project {
         true
     }
     pub fn query(&self, q: &Value, cancelled: bool) -> Value {
+        self.query_checked(q, &|| cancelled)
+    }
+    pub(crate) fn query_checked(&self, q: &Value, cancelled: &dyn Fn() -> bool) -> Value {
         let mut result = json!({"contract":"H1","requestId":q["requestId"],"workspaceId":q["workspaceId"],"sessionId":q["sessionId"],"revision":q["revision"],"complete":true,"status":"ok","nextCursor":null,"items":[]});
         if q["document"].is_object() {
             result["document"] = q["document"].clone()
@@ -44,7 +47,7 @@ impl Project {
             r["complete"] = json!(false);
             r
         };
-        if cancelled {
+        if cancelled() {
             return fail("cancelled");
         }
         if q["contract"] != "H1"
@@ -91,7 +94,7 @@ impl Project {
                 view.snapshot = view.snapshot.wrapping_add(*version);
                 view.put(k, text)
             }
-            return view.query(q, false);
+            return view.query_checked(q, cancelled);
         }
         use std::hash::{DefaultHasher, Hash, Hasher};
         let mut key = q.clone();
@@ -122,6 +125,9 @@ impl Project {
             Some("workspaceSymbol" | "documentSymbol") => {
                 let needle = q["query"].as_str().unwrap_or("").to_lowercase();
                 for (p, f) in &self.files {
+                    if cancelled() {
+                        return fail("cancelled");
+                    }
                     if q["operation"] == "documentSymbol" && p != path {
                         continue;
                     }
@@ -179,6 +185,9 @@ impl Project {
                             }
                             _ => {
                                 for (p, f) in &self.files {
+                                    if cancelled() {
+                                        return fail("cancelled");
+                                    }
                                     for (name, class, start) in &f.implements {
                                         if self.resolve(p, name, true, &mut BTreeSet::new())
                                             == [t.clone()]
@@ -200,6 +209,9 @@ impl Project {
                         return fail("error");
                     };
                     for (p, file) in &self.files {
+                        if cancelled() {
+                            return fail("cancelled");
+                        }
                         let mut bindings = BTreeMap::new();
                         for (start, id) in &file.words {
                             if target["name"] != *id && !file.imports.contains_key(id) {
@@ -240,6 +252,9 @@ impl Project {
             }
             Some("routes") => {
                 for (path, f) in &self.files {
+                    if cancelled() {
+                        return fail("cancelled");
+                    }
                     for (method, url, start, len, exact) in &f.calls {
                         let query = q["query"].as_str().unwrap_or("");
                         if !url

@@ -527,3 +527,6 @@ fn byte_at(s: &str, line: usize, col: usize) -> Option<usize> {
     }
     None
 }
+
+mod provider;
+pub use provider::{WebProvider, create_provider};

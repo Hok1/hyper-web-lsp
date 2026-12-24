@@ -139,3 +139,15 @@ fn cli_h1_document() {
     );
     assert!(!invalid.status.success());
 }
+#[test]
+fn timing_breakdown() {
+    let out = cli()
+        .args(["index", "--root", "examples/users", "--json"])
+        .output()
+        .unwrap();
+    let info: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(info["parsed"], 2);
+    for k in ["scanUs", "readUs", "parseUs", "persistUs"] {
+        assert!(info[k].is_u64())
+    }
+}
