@@ -8,6 +8,7 @@ pub(super) struct View<'a> {
     type_exports: std::collections::BTreeSet<String>,
     aliases: std::collections::BTreeSet<(bool, String)>,
     imports: crate::File,
+    namespaces: BTreeMap<String, String>,
     exported: Vec<usize>,
     heritage: Vec<(usize, String, bool)>,
     excluded: Vec<usize>,
@@ -27,6 +28,30 @@ fn annotation(n: Node, s: &str, key: &str) -> Option<String> {
         .trim_start_matches(':')
         .trim();
     (!value.is_empty()).then(|| value.into())
+}
+// Only a single static property access on an imported namespace can
+// identify a member. Never flatten computed expressions or chained values.
+fn heritage_name(ty: Node, body: &str) -> Option<String> {
+    let (object, member) = match ty.kind() {
+        "identifier" | "type_identifier" => return Some(body[ty.byte_range()].into()),
+        "nested_type_identifier" => ("module", "name"),
+        "member_expression" if ty.child_by_field_name("optional_chain").is_none() => {
+            ("object", "property")
+        }
+        _ => return None,
+    };
+    let base = ty.child_by_field_name(object)?;
+    let property = ty.child_by_field_name(member)?;
+    if base.kind() != "identifier"
+        || !matches!(property.kind(), "type_identifier" | "property_identifier")
+    {
+        return None;
+    }
+    Some(format!(
+        "{}.{}",
+        &body[base.byte_range()],
+        &body[property.byte_range()]
+    ))
 }
 impl View<'_> {
     fn span(&self, n: Node, base: usize) -> std::result::Result<Range, Status> {
@@ -51,6 +76,26 @@ impl View<'_> {
         if depth > 80 || self.rows.len() >= 2000 {
             self.gap = true;
             return Ok(());
+        }
+        if n.kind() == "namespace_import"
+            && let Some(alias) = n.named_child(0)
+            && let Some(stmt) = n.parent().and_then(|clause| clause.parent())
+            && let Some(spec) = stmt.child_by_field_name("source")
+        {
+            let name = &body[alias.byte_range()];
+            let path = &body[spec.byte_range()];
+            if !self.aliases.insert((false, name.into()))
+                || path.contains('\\')
+                || !stmt.parent().is_some_and(|p| p.kind() == "program")
+            {
+                self.gap = true;
+            } else {
+                self.namespaces
+                    .insert(name.into(), path.trim_matches(['\'', '"']).into());
+                if stmt.children(&mut stmt.walk()).any(|x| x.kind() == "type") {
+                    self.imports.type_imports.insert(name.into());
+                }
+            }
         }
         if matches!(
             n.kind(),
@@ -199,16 +244,12 @@ impl View<'_> {
                     for clause in h.named_children(&mut h.walk()) {
                         let implements = clause.kind() == "implements_clause";
                         for ty in clause.named_children(&mut clause.walk()) {
-                            if matches!(ty.kind(), "identifier" | "type_identifier") {
+                            if let Some(base_name) = heritage_name(ty, body) {
                                 if self.heritage.len() >= 2000 {
                                     self.gap = true;
                                     return Ok(());
                                 }
-                                self.heritage.push((
-                                    index,
-                                    body[ty.byte_range()].into(),
-                                    implements,
-                                ));
+                                self.heritage.push((index, base_name, implements));
                             }
                         }
                     }
@@ -257,6 +298,7 @@ pub(super) fn parse<'a>(
         type_exports: Default::default(),
         aliases: Default::default(),
         imports: crate::File::default(),
+        namespaces: BTreeMap::new(),
         exported: vec![],
         heritage: vec![],
         excluded: vec![],
@@ -440,7 +482,13 @@ impl WebProvider {
                 if initial && queue.is_empty() {
                     initial = false;
                     let current = project.relative(uri).ok_or(Status::Error)?;
-                    for (spec, _) in view.imports.imports.values() {
+                    for spec in view
+                        .imports
+                        .imports
+                        .values()
+                        .map(|(spec, _)| spec)
+                        .chain(view.namespaces.values())
+                    {
                         queue.extend(project.candidates(&current, spec, true, Some(&available)));
                     }
                 }
@@ -611,7 +659,7 @@ fn edges(v: View, q: &HostedQuery) -> (Vec<Relation>, Option<String>) {
             continue;
         }
         let source = &v.rows[*index];
-        if v.imports.imports.contains_key(name) {
+        if name.contains('.') || v.imports.imports.contains_key(name) {
             continue;
         }
         let Some([target]) = roots.get(name).map(Vec::as_slice) else {
@@ -679,17 +727,25 @@ fn cross<'a>(
         if v.gap {
             continue;
         }
-        for (i, name, implements) in &v.heritage {
+        for (i, reference, implements) in &v.heritage {
+            let (name, spec, id) = if let Some((namespace, member)) = reference.split_once('.') {
+                let Some(spec) = v.namespaces.get(namespace) else {
+                    continue;
+                };
+                (namespace, spec, member)
+            } else {
+                let Some((spec, id)) = v.imports.imports.get(reference) else {
+                    continue;
+                };
+                (reference.as_str(), spec, id.as_str())
+            };
             if v.excluded.contains(i)
                 || v.rows
                     .iter()
-                    .any(|r| r.parent_id.is_none() && r.name == *name)
+                    .any(|r| r.parent_id.is_none() && r.name == name)
             {
                 continue;
             }
-            let Some((spec, id)) = v.imports.imports.get(name) else {
-                continue;
-            };
             let Some((td, t, b)) =
                 resolve_export(project, &modules, available, key, spec, id, *implements)
             else {

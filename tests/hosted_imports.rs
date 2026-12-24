@@ -333,3 +333,48 @@ fn namespace_import_through_alias_and_named_barrel() {
     assert_eq!(reverse[0].target.document, doc("use.vue"));
     assert!(links(&v, "other.ts").is_empty());
 }
+
+#[test]
+fn namespace_override_needs_one_static_value_import() {
+    for (source, expected) in [
+        (
+            "import * as M from './b'; class A extends M.Base {override f(): void {}}",
+            1,
+        ),
+        (
+            "import type * as M from './b'; class A extends M.Base {override f(): void {}}",
+            0,
+        ),
+        (
+            "import * as M from './b'; class A extends M[key] {override f(): void {}}",
+            0,
+        ),
+        (
+            "import * as M from './b'; const M=other; class A extends M.Base {override f(): void {}}",
+            0,
+        ),
+        (
+            "import * as M from './b'; import * as M from './c'; class A extends M.Base {override f(): void {}}",
+            0,
+        ),
+        (
+            "const M=import('./b'); class A extends M.Base {override f(): void {}}",
+            0,
+        ),
+    ] {
+        let (p, h) = setup(&[
+            ("a.ts", source),
+            ("b.ts", "export class Base { f(): void {} }"),
+            ("c.ts", "export class Base { f(): void {} }"),
+        ]);
+        let view = Hosted::new(&h, "S", &|| 1, Some(&p));
+        let forward = links(&view, "a.ts");
+        assert_eq!(forward.len(), expected, "{source}");
+        assert_eq!(links(&view, "b.ts").len(), expected, "{source}");
+        assert!(links(&view, "c.ts").is_empty());
+        if expected == 1 {
+            assert_eq!(forward[0].kind, RelationKind::Override);
+            assert_eq!(forward[0].target.document, doc("b.ts"));
+        }
+    }
+}
