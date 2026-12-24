@@ -309,3 +309,27 @@ fn root_and_visible_guard() {
             .is_empty()
     );
 }
+
+#[test]
+fn namespace_import_through_alias_and_named_barrel() {
+    let (p, h) = setup(&[
+        ("tsconfig.json", CONFIG),
+        ("src/index.ts", "export type {I as Api} from './service'"),
+        ("src/service.ts", "export interface I{}"),
+        ("other.ts", "export interface Api{}"),
+        (
+            "use.vue",
+            "<script lang=\"ts\">import type * as Contract from '@/index'; class A implements Contract.Api {}</script>",
+        ),
+    ]);
+    let v = Hosted::new(&h, "S", &|| 1, Some(&p));
+    let direct = links(&v, "use.vue");
+    assert_eq!(direct.len(), 1);
+    assert_eq!(direct[0].kind, RelationKind::Implements);
+    assert_eq!(direct[0].target.document, doc("src/service.ts"));
+    assert_eq!(direct[0].target.selection.start.character, 17);
+    let reverse = links(&v, "src/service.ts");
+    assert_eq!(reverse.len(), 1);
+    assert_eq!(reverse[0].target.document, doc("use.vue"));
+    assert!(links(&v, "other.ts").is_empty());
+}
