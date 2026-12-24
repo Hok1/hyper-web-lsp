@@ -36,11 +36,13 @@ cargo test --offline --locked --test process stdio_vue
 | TS、JS、TSX、JSX | Tree-sitter 逐文件解析，具名和默认导入、相对路径、paths、重导出、循环保护 | 基础标识符绑定，缺少完整词法作用域、泛型、重载、CommonJS 和对象成员推断。复杂同名遮蔽可能误跳 |
 | Workspace | npm/yarn workspaces 数组及 packages 字段，简单 pnpm 列表，根包入口、显式类型导入 | 仅简单末尾通配符、根配置及部分 exports。CLI 只读直接需要的本地声明，未覆盖传递声明、包子路径、继承配置、复杂 YAML 或 PnP |
 | Vue 与 React | script/setup、methods、模板指令与插值、PascalCase 标签、JSX 标识符、静态 path/component 候选 | 模板提取是启发式的，复杂嵌套、作用域插槽、宏、异步组件和动态路由可能漏查。前端路由不混入 HTTP |
-| H1 预览 | definition、hover、documentSymbol、workspaceSymbol、显式 typeDefinition、implementation、references、routes | 显式 implements 和静态引用标为 partial。歧义降级为 inferred。解析错误可能使整个查询 partial。未实现完整类型检查、补全或重构 |
+| H1 预览 | definition、hover、documentSymbol、workspaceSymbol、显式 typeDefinition、implementation、references、routes | 显式 implements 和静态引用标为 partial。歧义降级为 inferred。定义按实际访问链判断完整性，工作区枚举仍考虑全局解析缺口。未实现完整类型检查、补全或重构 |
 | HTTP | fetch、axios 常见方法、request 配置对象、简单拼接和字面量模板 | 保留共享夹具的原文查询串，查询过滤忽略查询串和片段。未知方法 ANY，动态路径降级。未跟踪客户端实例、跨文件常量或任意封装。匹配后端由 Desktop 负责 |
 | 资源 | 跳过隐藏项、dist、build、target、node_modules 和符号链接，检查规范路径。CLI 单文件上限 1 MB，读取总量 8 MB | 字节上限不能替代内存租约。独立扫描最多 12 个并发读取，仍需遍历所有文件。stdio 不支持执行中取消。暂勿用于不可信可并发改写的根目录 |
 
 ## 契约与验证
+
+[RuoYi 四入口复核表和 HTTP 双向夹具](docs/g2/README.md)包含 23 个真实导航位置、2 个未挂载依赖负例及 17 对静态路由。
 
 已固定 [Core G0](docs/CORE_REVISION) 的 `c3364269ae39f4f2d31e91491e23af947de7364d`，default-features=false。H1 仍为草案。首次构建需能拉取该 Git 提交，已有完整 Cargo 缓存时可以离线运行。
 
@@ -55,7 +57,7 @@ cargo test --test g0 --locked --offline
 
 ### 可选持久索引
 
-独立进程默认只使用内存。启用 persistent 后使用 Core SQLite Index 和 Fact::Extension，不直接管理数据库。仅将磁盘文件的派生结果写入应用缓存，里面可能有符号、导入和 URL 原文。不要将缓存目录设在被分析项目中。可通过 HYPER_WEB_CACHE_DIR 指定独立绝对目录，否则依次使用 LOCALAPPDATA、XDG_CACHE_HOME 或 HOME/.cache，子目录为 hyper-web-lsp/v2。按规范根隔离，每库上限 100 MB。缓存不可用时继续内存分析，index 返回 persistent=false。开发时可换用空目录重建。
+独立进程默认只使用内存。启用 persistent 后使用 Core SQLite Index 和 Fact::Extension，不直接管理数据库。仅将磁盘文件的派生结果写入应用缓存，里面可能有符号、导入和 URL 原文。不要将缓存目录设在被分析项目中。可通过 HYPER_WEB_CACHE_DIR 指定独立绝对目录，否则依次使用 LOCALAPPDATA、XDG_CACHE_HOME 或 HOME/.cache，子目录为 hyper-web-lsp/v3。按规范根隔离，每库上限 100 MB。缓存不可用时继续内存分析，index 返回 persistent=false。开发时可换用空目录重建。
 
 ```sh
 cargo build --release --features persistent --locked --offline

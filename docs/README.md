@@ -133,3 +133,7 @@ pwsh -NoProfile -File scripts/measure.ps1
 1. Page.items 仅支持 Item。需要确认 Route、hover 内容、部分结果与分页的正式交付方式。当前 WebProvider::routes 返回 Core Route 集合，超页返回 Partial，不虚构 Item。stdio 和 CLI 仍使用 Web 本地适配。
 2. 需要统一根 URI 与 attach 配置、租约核算和会话释放信号。现阶段根 URI 在 create_provider 的只读配置传入，宿主须为每个授权根单独创建实例。租约覆盖估算值，不能代表进程内存硬上限。
 3. 宿主需提供按路径的变更集、可靠的失效和持久索引读取接口。当前独立模式使用 Core Index，嵌入模式仅缓存受租约约束的单会话快照，不直接访问宿主数据库。G0 仍需跨仓联调再冻结。
+
+## Web G0 / G2 导航与 HTTP 交接
+
+[本轮回执](g2/README.md)记录精确提交、features、锁文件、四入口测试、查询完整性反例和复核链接。Web 代码 55f93429db62cb94382fbd35b1f1978a72d3d0bc，Core 运行时 SHA 不变。RuoYi-Vue3 静态样本四入口各 23/23 直达，另有两个未挂载依赖的负例。Java 侧使用独立源码预期，实际 Java 导出与 Desktop 组合验证仍待联调。本轮未重跑大型性能测试。旧版 520.16 ms 是独立进程全库校准，不能当作宿主单文件保存延迟。

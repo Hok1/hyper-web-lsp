@@ -69,3 +69,7 @@ Cargo.lock includes registry checksums. This list includes build dependencies. L
 | [zerovec](https://crates.io/crates/zerovec/0.11.9) | 0.11.9 | Unicode-3.0 |
 | [zerovec-derive](https://crates.io/crates/zerovec-derive/0.11.7) | 0.11.7 | Unicode-3.0 |
 | [zmij](https://crates.io/crates/zmij/1.0.23) | 1.0.23 | MIT |
+
+## Test inputs
+
+Four unmodified RuoYi-Vue3 source files at 2bdbc4b845194759001237fe0a0472509a057e52 are included under [tests/fixtures/ruoyi](tests/fixtures/ruoyi) with the [upstream MIT license](tests/fixtures/ruoyi/LICENSE). The Core test helper at 740f21c8e65d81310aac758b73d1615c6624bce6 uses the same MIT notice as this project. See the [fixture provenance](docs/g2/README.md).
