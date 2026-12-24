@@ -1,6 +1,7 @@
 use super::Project;
 use hyper_lsp_core::*;
 use serde_json::Value;
+use std::hash::{BuildHasher, RandomState};
 use std::sync::{Arc, Mutex};
 use url::Url;
 
@@ -9,8 +10,23 @@ struct Cache {
     generation: u64,
     snapshot: Option<(String, Project, Lease)>,
 }
+/// Web-local envelope. Route facts and status retain Core types.
+#[derive(Debug)]
+pub struct RoutePage {
+    pub contract: String,
+    pub request_id: String,
+    pub workspace_id: String,
+    pub session_id: String,
+    pub revision: u64,
+    pub items: Vec<Route>,
+    pub next_cursor: Option<String>,
+    pub status: Status,
+    pub complete: bool,
+    pub reason: Option<String>,
+}
 /// One host and one authorized root per provider instance.
 pub struct WebProvider {
+    cursor_key: RandomState,
     host: Arc<dyn HostServices>,
     root: Option<Url>,
     cache: Mutex<Cache>,
@@ -30,6 +46,7 @@ pub fn create_provider(host: Arc<dyn HostServices>, config: Value) -> WebProvide
         host,
         root,
         attached: Mutex::default(),
+        cursor_key: RandomState::new(),
         cache: Mutex::default(),
     }
 }
@@ -126,15 +143,43 @@ impl WebProvider {
         r: &Request,
         c: &Cancellation,
     ) -> std::result::Result<Vec<Route>, Status> {
+        let page = self.routes_page(h, r, c)?;
+        if page.next_cursor.is_some() {
+            return Err(Status::Partial);
+        }
+        Ok(page.items)
+    }
+    pub fn routes_page(
+        &self,
+        h: &Handle,
+        r: &Request,
+        c: &Cancellation,
+    ) -> std::result::Result<RoutePage, Status> {
         if r.operation != Operation::Routes || r.contract != "H1" || r.document.is_some() {
             return Err(Status::Error);
         }
-        let mut result = self.analyze(h, r, c)?;
-        if !result["nextCursor"].is_null() {
-            return Err(Status::Partial);
+        if c.cancelled() {
+            return Err(Status::Cancelled);
         }
-        if !matches!(result["status"].as_str(), Some("ok" | "partial")) {
-            return Err(serde_json::from_value(result["status"].take()).unwrap_or(Status::Error));
+        if r.limit == Some(0) || r.session_id.is_empty() || r.request_id.is_empty() {
+            return Err(Status::Error);
+        }
+        let generation = self.cache.lock().unwrap().generation;
+        // Bind the adapter cursor (including offset) to this provider and attachment lifetime.
+        let wrap =
+            |raw: &str| format!("{:016x}:{raw}", self.cursor_key.hash_one((generation, raw)));
+        let mut request = r.clone();
+        if let Some(cursor) = &r.cursor {
+            let (_, raw) = cursor.split_once(':').ok_or(Status::Stale)?;
+            if wrap(raw) != *cursor {
+                return Err(Status::Stale);
+            }
+            request.cursor = Some(raw.to_owned());
+        }
+        let mut result = self.analyze(h, &request, c)?;
+        let status = serde_json::from_value(result["status"].take()).map_err(|_| Status::Error)?;
+        if !matches!(status, Status::Ok | Status::Partial) {
+            return Err(status);
         }
         let routes = serde_json::from_value(result["items"].take()).map_err(|_| Status::Error)?;
         if c.cancelled() {
@@ -143,7 +188,21 @@ impl WebProvider {
         if h.revision() != r.revision {
             return Err(Status::Stale);
         }
-        Ok(routes)
+        if generation != self.cache.lock().unwrap().generation {
+            return Err(Status::Stale);
+        }
+        Ok(RoutePage {
+            contract: r.contract.clone(),
+            request_id: r.request_id.clone(),
+            workspace_id: r.workspace_id.clone(),
+            session_id: r.session_id.clone(),
+            revision: r.revision,
+            items: routes,
+            next_cursor: result["nextCursor"].as_str().map(wrap),
+            status,
+            complete: result["complete"].as_bool().ok_or(Status::Error)?,
+            reason: result["reason"].as_str().map(String::from),
+        })
     }
     fn analyze(
         &self,
@@ -200,6 +259,11 @@ impl WebProvider {
                 }
                 if s.revision != r.revision {
                     return Err(Status::Stale);
+                }
+                if r.operation == Operation::Routes {
+                    project.snapshot = project
+                        .snapshot
+                        .wrapping_add(self.cursor_key.hash_one((uri, s.version)));
                 }
                 left = left
                     .checked_sub(s.text.len().saturating_mul(8).saturating_add(1024))

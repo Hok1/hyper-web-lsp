@@ -76,3 +76,24 @@ foreach ($feature in '--no-default-features','--all-features') {
 cargo build --release --lib --locked --offline --no-default-features
 cargo build --release --locked --offline --features persistent
 ```
+
+## Desktop hosted HTTP 分页
+
+Web 0.1.0 默认 features 即可，Core 仍锁定 c3364269ae39f4f2d31e91491e23af947de7364d。下列方法定义在 WebProvider，返回类型为 Web 本地导出的 hyper_web_lsp::RoutePage。H1 和 Cargo.lock 未改。
+
+```rust
+pub fn routes_page(&self, h: &Handle, r: &Request, c: &Cancellation)
+    -> std::result::Result<RoutePage, Status>
+```
+
+使用 Operation::Routes，document=None，cursor=None，limit=Some(200)。每次 Ok(page) 先消费 items: Vec<Route>，保留 status、complete、reason 以及 contract、request_id、workspace_id、session_id、revision。Partial 仍有有效事实。只用 next_cursor: Option<String> 判断是否继续。续页使用新 request_id，其余请求字段保持不变。游标仅在当前 Provider 有效，绑定授权根、工作区、会话、版本、内容与查询。Stale 时丢弃旧结果并从首页重查，Cancelled 时停止。旧 routes 签名不变，有后页仍返回 Err(Status::Partial)。
+
+[局部测试](../../tests/routes_page.rs)覆盖 251 条静态调用拆分 200 + 51、动态 ANY 保留且带原因、跨会话与查询、跨宿主、错误游标、同内容编辑升版、保存变更及取消。每页仍复查宿主快照，Core G0 未提供跨文件原子读保证。未验证 Desktop UI 或压力指标。
+
+```sh
+cargo fmt --all -- --check
+cargo clippy -j1 --locked --offline --lib --test routes_page -- -D warnings
+cargo test -j1 --locked --offline --test routes_page --test g2 --test g0
+```
+
+Windows 本地以上检查通过，三个集成目标分别 3、1、5 个测试通过。

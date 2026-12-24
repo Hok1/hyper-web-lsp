@@ -48,7 +48,7 @@ cargo test --offline --locked --test process stdio_vue
 
 ### 嵌入式接入
 
-[真实宿主接口用例](tests/g0.rs) 和 [可运行的保存示例](examples/core_save.rs) 使用 Core 的 HostServices、LanguageProvider、Request、Delivery、Cancellation 和 Route。每个授权根创建一个 provider，传入 `create_provider(host, json!({"rootUri":"file:///fixture/"}))`，目录 URI 必须以斜杠结束。随后 attach 绑定工作区和字节租约，apply 交给宿主处理，使用 collect 查询，关闭时 release。实例只缓存一个会话，同一会话复查文件内容后复用语法结果。宿主仍须控制权限、变更来源及租约。Core 的 Page 只能承载导航 Item，独立的 routes 方法返回 Core Route，超过一页时报告 Partial。hover 暂仅本地 JSON 可用。
+[真实宿主接口用例](tests/g0.rs) 和 [可运行的保存示例](examples/core_save.rs) 使用 Core 的 HostServices、LanguageProvider、Request、Delivery、Cancellation 和 Route。每个授权根创建一个 provider，传入 `create_provider(host, json!({"rootUri":"file:///fixture/"}))`，目录 URI 必须以斜杠结束。随后 attach 绑定工作区和字节租约，apply 交给宿主处理，使用 collect 查询，关闭时 release。实例只缓存一个会话，同一会话复查文件内容后复用语法结果。宿主仍须控制权限、变更来源及租约。Core 的 Page 只能承载导航 Item，独立的 routes 方法超过一页时报告 Partial，Desktop 应使用 [routes_page](docs/g2/README.md#desktop-hosted-http-分页) 读取全部 Core Route。hover 暂仅本地 JSON 可用。
 
 ```sh
 cargo run --example core_save --release --locked --offline

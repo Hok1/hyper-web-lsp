@@ -595,7 +595,7 @@ fn byte_at(s: &str, line: usize, col: usize) -> Option<usize> {
 }
 
 mod provider;
-pub use provider::{WebProvider, create_provider};
+pub use provider::{RoutePage, WebProvider, create_provider};
 
 #[derive(Default)]
 struct Resolution {
