@@ -1,0 +1,56 @@
+name: Publish verified Web
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        required: true
+        type: string
+      checks:
+        required: true
+        type: string
+      candidates:
+        required: true
+        type: string
+permissions:
+  actions: read
+  contents: write
+concurrency: web-release
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ inputs.tag }}
+      CHECKS: ${{ inputs.checks }}
+      CANDIDATES: ${{ inputs.candidates }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.candidates }}
+          pattern: candidate-*
+          merge-multiple: true
+          path: incoming
+      - name: Verify and publish without replacing any tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 -B scripts/publication.py "$TAG" "$CHECKS" "$CANDIDATES"
+          (cd release && sha256sum -c SHA256SUMS)
+          refs=$(git ls-remote origin "refs/tags/$TAG")
+          test -z "$refs"
+          {
+            echo "Web $TAG built from $GITHUB_SHA. See manifest.json for the pinned Core revision, profiles and host measurements."
+            echo
+            echo 'Persistent CLI archives include SQLite. The source crate is for local Cargo path use.'
+            echo
+            for f in release/*; do echo "- $(basename "$f") — $(stat -c%s "$f") bytes"; done
+          } > notes.md
+          gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "Web $TAG" --notes-file notes.md release/*
+          gh release download "$TAG" --dir verify
+          diff -qr release verify
+          gh release edit "$TAG" --draft=false
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)" = "$GITHUB_SHA"
+          gh release view "$TAG" --json url,assets

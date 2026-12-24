@@ -120,6 +120,12 @@ def main(target):
             sizes.append(exe.stat().st_size)
         results[label] = dict(cli_bytes=len(raw), cli_sha256=sha(raw), archive_bytes=len(archive),
                               host_base=sizes[0], host_web=sizes[1], hosted_delta=sizes[1]-sizes[0])
+        if label == "compact":
+            subprocess.run(build + ["--no-default-features", "--bin", "hyper-web-lsp"],
+                           env=env, check=True)
+            transient = Path("target/release", binary).read_bytes()
+            results[label]["diagnostic_without_persistent_bytes"] = len(
+                pack({binary: transient, **common}, target))
         print(label, results[label], flush=True)
         if best is None or len(archive) < len(best[1]):
             best = (label, archive)

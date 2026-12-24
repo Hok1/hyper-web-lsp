@@ -76,3 +76,5 @@ cargo test --workspace --locked --offline
 ```
 
 在 Windows x64 上先启用 persistent 构建 release，再运行 `pwsh -NoProfile -File scripts/measure.ps1`。脚本在 target 下生成一次性样本，报告写入 target/measurements.json。详见[交接回执](docs/README.md)、[验收要求](docs/acceptance.md)、[第三方依赖](THIRD_PARTY.md)及 [MIT 许可](LICENSE)。
+
+[独立发布、校验和与体积测量](docs/release.md)
