@@ -40,14 +40,15 @@ def main(tag, checks, candidates):
     assets = []
     for target in (*TARGETS, "source"):
         stem = f"{prefix}-{target}"
-        name = prefix + ".crate" if target == "source" else stem + ".tar.xz"
+        name = stem + ".tar.gz" if target == "source" else stem + ".tar.xz"
         file = Path("incoming", name)
         data = file.read_bytes()
         item = dict(name=name, target=target, bytes=len(data), sha256=sha(data))
         with tarfile.open(file) as archive:
             if target == "source":
-                info = json.load(archive.extractfile(prefix + "/.cargo_vcs_info.json"))
-                assert info["git"] == {"sha1": commit}
+                assert archive.pax_headers["comment"] == commit
+                for path in ("Cargo.toml", "Cargo.lock", "docs/CORE_REVISION"):
+                    assert archive.extractfile(prefix + "/" + path).read() == Path(path).read_bytes()
                 manifest = tomllib.loads(archive.extractfile(prefix + "/Cargo.toml").read().decode())
                 assert manifest["dependencies"]["hyper-lsp-core"]["rev"] == pin
             else:

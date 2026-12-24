@@ -1,13 +1,13 @@
 # Web release
 
-Use the Cargo version with a v prefix. Keep the exact Core Git revision in Cargo.toml, Cargo.lock and docs/CORE_REVISION. No registry upload. Extract the source crate for local path use. Native tar.xz files contain the persistent CLI, build identity and notices.
+Use the Cargo version with a v prefix. Keep the exact Core Git revision in Cargo.toml, Cargo.lock and docs/CORE_REVISION. No registry upload. The Git source tar.gz preserves the Core pin that registry packaging would remove. Extract the source crate for local path use. Native tar.xz files contain the persistent CLI, build identity and notices.
 
 On each native runner with stable Rust and Python 3.12 reproduce the candidate from a clean checkout.
 
 ```sh
 export GITHUB_SHA=$(git rev-parse HEAD)
 cargo fetch --locked
-cargo package --locked --offline --no-verify # Linux only
+git archive --prefix=hyper-web-lsp-0.1.0/ --format=tar.gz -o hyper-web-lsp-0.1.0-source.tar.gz HEAD # Linux
 python scripts/candidate.py "$(rustc -vV | sed -n 's/^host: //p')"
 ```
 
