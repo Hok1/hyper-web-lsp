@@ -411,3 +411,26 @@ fn star_exports_need_one_proven_origin() {
         }
     }
 }
+
+#[test]
+fn renamed_required_parameters_keep_the_override() {
+    for (param, expected) in [
+        ("x: number", 1),
+        ("x?: number", 0),
+        ("x: number = 1", 0),
+        ("...x: number[]", 0),
+        ("x: string", 0),
+        ("x", 0),
+    ] {
+        let child = format!(
+            "import {{Base as B}} from './base'; class Child extends B {{override f({param}): void {{}}}}"
+        );
+        let (p, h) = setup(&[
+            ("base.ts", "export class Base { f(value:number):void {} }"),
+            ("child.ts", &child),
+        ]);
+        let view = Hosted::new(&h, "S", &|| 1, Some(&p));
+        assert_eq!(links(&view, "child.ts").len(), expected, "{param}");
+        assert_eq!(links(&view, "base.ts").len(), expected, "{param}");
+    }
+}
