@@ -13,6 +13,7 @@ pub(super) struct View<'a> {
     heritage: Vec<(usize, String, bool)>,
     excluded: Vec<usize>,
     overrides: Vec<usize>,
+    plain_methods: Vec<usize>,
     #[serde(skip)]
     text: Arc<str>,
     #[serde(with = "rows")]
@@ -267,6 +268,22 @@ impl View<'_> {
             {
                 self.overrides.push(index)
             }
+            // Only required, plain identifiers may be renamed. Keep the full
+            // signature for identity and for every other parameter shape.
+            if kind == "method"
+                && n.child_by_field_name("type_parameters").is_none()
+                && params.is_some_and(|list| {
+                    list.named_children(&mut list.walk()).all(|p| {
+                        p.kind() == "required_parameter"
+                            && p.child_by_field_name("value").is_none()
+                            && p.child_by_field_name("pattern").is_some_and(|id| {
+                                id.kind() == "identifier" && &body[id.byte_range()] != "this"
+                            })
+                    })
+                })
+            {
+                self.plain_methods.push(index);
+            }
             owner = Some(index);
             self.rows.push(Declaration {
                 symbol_id,
@@ -303,6 +320,7 @@ pub(super) fn parse<'a>(
         heritage: vec![],
         excluded: vec![],
         overrides: vec![],
+        plain_methods: vec![],
         text: text.clone(),
         rows: vec![],
         gap: false,
@@ -785,11 +803,15 @@ fn cross<'a>(
                     {
                         continue;
                     }
-                    let Some(base) = unique_method(t, b, &method.name) else {
+                    let Some((base_idx, base)) = unique_method(t, b, &method.name) else {
                         continue;
                     };
                     if unique_method(v, a, &method.name).is_some()
-                        && method.signature == base.signature
+                        && (method.signature == base.signature
+                            || (v.plain_methods.binary_search(index).is_ok()
+                                && t.plain_methods.binary_search(&base_idx).is_ok()
+                                && method.parameter_types == base.parameter_types
+                                && method.return_type == base.return_type))
                         && method.signature.is_some()
                         && method.return_type.as_deref().is_some_and(primitive)
                         && method.parameter_types.as_ref().is_some_and(|ps| {
@@ -929,14 +951,18 @@ fn primitive(s: &str) -> bool {
         "number" | "string" | "boolean" | "void" | "bigint" | "symbol" | "never"
     )
 }
-fn unique_method<'a>(v: &'a View, class: &Declaration, name: &str) -> Option<&'a Declaration> {
+fn unique_method<'a>(
+    v: &'a View,
+    class: &Declaration,
+    name: &str,
+) -> Option<(usize, &'a Declaration)> {
     let mut iter = v
         .rows
         .iter()
         .enumerate()
         .filter(|(_, d)| d.parent_id.as_ref() == Some(&class.symbol_id) && d.name == name);
     let (i, d) = iter.next()?;
-    (iter.next().is_none() && d.kind == "method" && !v.excluded.contains(&i)).then_some(d)
+    (iter.next().is_none() && d.kind == "method" && !v.excluded.contains(&i)).then_some((i, d))
 }
 // Core declarations have no wire representation. Keep this codec private to Web.
 mod rows {
