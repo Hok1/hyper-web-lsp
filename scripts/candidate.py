@@ -45,6 +45,10 @@ def smoke(data, binary, version, persistent):
         for reused in (0, 2 if persistent else 0):
             idx = json.loads(read(exe, "index", "--root", "examples/users", "--json"))
             assert idx["persistent"] == persistent and idx["reused"] == reused
+            if persistent:
+                assert idx["cacheHits"] == reused and idx["cacheWrites"] == 2 - reused
+                if reused:
+                    assert idx["parserCalls"] == 0
         reply = json.loads(read(exe, "query", "--root", "examples/users",
                                 "--request", "examples/request.json", "--json"))
         assert reply["items"][0]["path"] == "/system/user/list"

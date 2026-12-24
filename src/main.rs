@@ -39,7 +39,7 @@ fn run() -> io::Result<()> {
     if op == "index" {
         println!(
             "{}",
-            json!({"status":"ok","files":stats.parsed+stats.reused,"parsed":stats.parsed,"reused":stats.reused,"scanUs":stats.scan,"readUs":stats.read,"parseUs":stats.parse,"persistent":stats.active,"persistUs":stats.persist,"elapsedMicros":start.elapsed().as_micros()})
+            json!({"status":"ok","files":stats.parsed+stats.reused,"parsed":stats.parsed,"reused":stats.reused,"scanUs":stats.scan,"readUs":stats.read,"parseUs":stats.parse,"persistent":stats.active,"cacheHits":stats.reused,"cacheWrites":stats.writes,"parserCalls":stats.parser_calls,"peakLeaseBytes":stats.peak,"databaseBytes":stats.db_bytes,"persistUs":stats.persist,"elapsedMicros":start.elapsed().as_micros()})
         );
         return Ok(());
     }
@@ -67,6 +67,10 @@ fn main() {
 #[derive(Default)]
 struct Stats {
     active: bool,
+    writes: u64,
+    parser_calls: Option<usize>,
+    peak: usize,
+    db_bytes: u64,
     scan: u128,
     read: u128,
     parse: u128,
@@ -137,7 +141,7 @@ fn load(root: &Path, stats: &mut Stats, _index_only: bool) -> io::Result<Project
     let start = std::time::Instant::now();
     read_batch(&mut inputs, &mut remaining, &root)?;
     stats.read = start.elapsed().as_micros();
-    #[cfg(feature = "persistent")]
+    #[cfg(all(windows, feature = "persistent"))]
     {
         let m = hyper_web_lsp::storage::reconcile(
             &root,
@@ -149,9 +153,13 @@ fn load(root: &Path, stats: &mut Stats, _index_only: bool) -> io::Result<Project
         stats.persist = m.storage_us;
         stats.parse = m.parse_us;
         stats.active = m.active;
+        stats.writes = m.writes;
+        stats.parser_calls = m.active.then_some(m.calls);
+        stats.peak = m.peak;
+        stats.db_bytes = m.database_bytes;
         stats.parsed = m.discarded;
     }
-    #[cfg(not(feature = "persistent"))]
+    #[cfg(not(all(windows, feature = "persistent")))]
     {
         let start = std::time::Instant::now();
         for input in inputs {

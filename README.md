@@ -1,6 +1,6 @@
 # hyper-web-lsp
 
-Rust 编写的离线 Web 导航原型，提供 `hyper_web_lsp` 库与 `hyper-web-lsp` 命令。当前版本 0.1.0，未发布。输入仅限可信宿主提供的快照，或用户明确指定的本地工程根。分析不启动项目脚本、包管理器或网络请求。
+Rust 编写的离线 Web 导航原型，提供 `hyper_web_lsp` 库与 `hyper-web-lsp` 命令。当前版本 0.1.1。输入仅限可信宿主提供的快照，或用户明确指定的本地工程根。分析不启动项目脚本、包管理器或网络请求。
 
 ## 构建与运行
 
@@ -44,7 +44,7 @@ cargo test --offline --locked --test process stdio_vue
 
 [RuoYi 四入口复核表和 HTTP 双向夹具](docs/g2/README.md)包含 23 个真实导航位置、2 个未挂载依赖负例及 17 对静态路由。
 
-已固定 [Core 本地候选](docs/CORE_REVISION) 的 `64d3ee84c6891f454077a622d8148971106ce01d`，default-features=false。H1 仍为草案。该提交尚未推送，本地精确快照验证与嵌入方式见 [共享文件事实回执](docs/shared-web.md)。
+已固定 [Core 0.1.1](docs/CORE_REVISION) 的 `c858cb3d92c7a27d12889955dde39d75f1a446bd`，default-features=false。H1 仍为草案。共享 Runtime 和部署说明见 [持久化回执](docs/persisted-web.md)。
 
 ### 嵌入式接入
 
@@ -59,7 +59,7 @@ cargo test --test g0 --locked --offline
 
 ### 可选持久索引
 
-独立进程默认只使用内存。启用 persistent 后使用 Core SQLite Index 和 Fact::Extension，不直接管理数据库。仅将磁盘文件的派生结果写入应用缓存，里面可能有符号、导入和 URL 原文。不要将缓存目录设在被分析项目中。可通过 HYPER_WEB_CACHE_DIR 指定独立绝对目录，否则依次使用 LOCALAPPDATA、XDG_CACHE_HOME 或 HOME/.cache，子目录为 hyper-web-lsp/v3。按规范根隔离，每库上限 100 MB。缓存不可用时继续内存分析，index 返回 persistent=false。开发时可换用空目录重建。
+独立进程默认使用内存。Windows x64 启用 persistent 后，CLI 把当前已保存的源提供给 Core Runtime::open_cached。使用工程外私有目录 HYPER_WEB_CACHE_DIR 或 LOCALAPPDATA 下的 hyper-web-lsp/shared-v1。旧 v3 目录不会读取或删除。派生事实可能含签名、导入、URL 等敏感信息。缓存不可用时回退到当前源码，index 返回 persistent=false。
 
 ```sh
 cargo build --release --features persistent --locked --offline
@@ -67,7 +67,7 @@ cargo run --release --features persistent --locked --offline -- index --root exa
 cargo test --workspace --features persistent --locked --offline
 ```
 
-每次启动会重新读取文件并比较内容指纹，只解析变化的源文件。索引命令可用清单校准，查询时还会核对派生记录。删除和更新在同一事务提交。包配置和按需声明重新读取。没有文件监听或跨进程未保存文本。独立命令行和 stdio 继续使用本地协议适配，Core Provider 只使用注入的宿主。
+每次启动都会重新读取授权文件。Core 按摘要复用文件事实，配置和按需声明重新读取。独立命令行和 stdio 保留原协议适配。嵌入库使用同一个 Runtime 为各会话创建 WebProvider，参见 [测试](tests/shared_web.rs)。
 
 ```sh
 cargo fmt --all -- --check

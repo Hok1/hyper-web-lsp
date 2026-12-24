@@ -109,8 +109,8 @@ dependencies = [
 
 [[package]]
 name = "hyper-lsp-core"
-version = "0.1.0"
-source = "git+https://github.com/Hok1/hyper-lsp-core?rev=64d3ee84c6891f454077a622d8148971106ce01d#64d3ee84c6891f454077a622d8148971106ce01d"
+version = "0.1.1"
+source = "git+https://github.com/Hok1/hyper-lsp-core?rev=c858cb3d92c7a27d12889955dde39d75f1a446bd#c858cb3d92c7a27d12889955dde39d75f1a446bd"
 dependencies = [
  "rusqlite",
  "serde",
@@ -119,7 +119,7 @@ dependencies = [
 
 [[package]]
 name = "hyper-web-lsp"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "hyper-lsp-core",
  "percent-encoding",

@@ -79,6 +79,11 @@ impl WebAnalysis {
             parses,
         })
     }
+    pub(crate) fn decode_file(bytes: &[u8]) -> std::result::Result<crate::File, Status> {
+        let (file, _): (crate::File, serde::de::IgnoredAny) =
+            serde_json::from_slice(bytes).map_err(|_| Status::Error)?;
+        Ok(file)
+    }
     pub fn spec(&self) -> &Analysis {
         &self.spec
     }
@@ -135,9 +140,7 @@ impl Binding {
                 ..Default::default()
             });
         }
-        let (file, _): (crate::File, serde::de::IgnoredAny) =
-            serde_json::from_slice(data.as_slice()).map_err(|_| Status::Error)?;
-        Ok(file)
+        WebAnalysis::decode_file(data.as_slice())
     }
     pub fn view(
         &self,

@@ -1,7 +1,7 @@
 mod adapter;
 mod config;
 mod http;
-#[cfg(feature = "persistent")]
+#[cfg(all(windows, feature = "persistent"))]
 pub mod storage;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};

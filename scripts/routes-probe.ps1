@@ -2,11 +2,13 @@ param(
     [Parameter(Mandatory)][string]$Root,
     [Parameter(Mandatory)][string]$Executable,
     [string[]]$Groups = @("file", "full", "js", "ts", "vue"),
+    [ValidateSet("legacy","shared","cached","cached-edit")]
+    [string[]]$Modes = @("legacy","shared"),
     [int]$Rounds = 3
 )
 $ErrorActionPreference = "Stop"
 foreach ($group in $Groups) {
-    foreach ($mode in "legacy", "shared") {
+    foreach ($mode in $Modes) {
         for ($round = 1; $round -le $Rounds; $round++) {
             $info = [Diagnostics.ProcessStartInfo]::new((Resolve-Path -LiteralPath $Executable).Path)
             $info.UseShellExecute = $false

@@ -1,8 +1,6 @@
 mod measurement;
 fn main() {
-    let handle = hyper_lsp_core::Handle {
-        workspace: "W".into(),
-        host: measurement::host(),
-    };
-    measurement::probe(&handle, None);
+    let rt = measurement::host();
+    let session = rt.session("bench").unwrap();
+    measurement::probe(&session.handle(), None);
 }

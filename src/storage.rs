@@ -1,27 +1,33 @@
-//! Standalone disk adapter. Only derived facts enter the host-owned Core index.
-use crate::{File, Project};
+//! CLI adapter. Core owns indexing, cache validity, disk format and lifecycle.
+use crate::{Project, WebAnalysis};
 use hyper_lsp_core::{
-    Cancellation, Fact, Replacement,
-    index::{Index, PROJECT_BYTES},
+    Budget, Cancellation, Change,
+    index::PROJECT_BYTES,
+    shared::{Runtime, Session},
 };
 use std::{
-    collections::BTreeMap,
     hash::{DefaultHasher, Hash, Hasher},
     path::{Path, PathBuf},
+    sync::Arc,
     time::Instant,
 };
 
-fn digest(value: impl Hash) -> u64 {
-    let mut h = DefaultHasher::new();
-    value.hash(&mut h);
-    h.finish()
+const WORKING: usize = 24_000_000;
+struct Cache {
+    runtime: Runtime,
+    session: Arc<Session>,
+    web: WebAnalysis,
+    budget: Arc<Budget>,
 }
-fn open(root: &Path, owner: &str) -> Option<Index> {
+
+fn open(root: &Path, owner: &str) -> Option<Cache> {
+    let root = root.canonicalize().ok()?;
+    if url::Url::from_directory_path(&root).ok()?.as_str() != owner {
+        return None;
+    }
     let home = std::env::var_os("HYPER_WEB_CACHE_DIR")
         .or_else(|| std::env::var_os("LOCALAPPDATA"))
-        .or_else(|| std::env::var_os("XDG_CACHE_HOME"))
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|v| PathBuf::from(v).join(".cache")))?;
+        .map(PathBuf::from)?;
     if !home.is_absolute()
         || home
             .components()
@@ -29,29 +35,32 @@ fn open(root: &Path, owner: &str) -> Option<Index> {
     {
         return None;
     }
+    // This is only a directory hint. Core separately checks authority and identity.
+    let mut key = DefaultHasher::new();
+    owner.hash(&mut key);
     let dir = home
-        .join("hyper-web-lsp/v3")
-        .join(format!("{:016x}", digest(owner)));
+        .join("hyper-web-lsp/shared-v1")
+        .join(format!("{:016x}", key.finish()));
     let ancestor = dir.ancestors().find(|p| p.exists())?.canonicalize().ok()?;
-    if ancestor.starts_with(root) {
+    if ancestor.starts_with(&root) {
         return None;
     }
-    std::fs::create_dir_all(&dir).ok()?;
-    let real = dir.canonicalize().ok()?;
-    if real.starts_with(root) {
+    let budget = Arc::new(Budget::new(32_000_000));
+    let runtime =
+        Runtime::open_cached("web-cli", owner, budget.clone(), &dir, PROJECT_BYTES).ok()?;
+    if runtime.cache_stats().ok()?.reserved_bytes == 0 {
         return None;
     }
-    let mut db = Index::open(&real, owner).ok()?;
-    db.limit_bytes(PROJECT_BYTES).ok()?;
-    Some(db)
+    let web = WebAnalysis::install(&runtime, owner, WORKING).ok()?;
+    let session = runtime.session("cli").ok()?;
+    Some(Cache {
+        runtime,
+        session,
+        web,
+        budget,
+    })
 }
-fn extension(key: &str, value: Vec<u8>) -> Fact {
-    Fact::Extension {
-        provider: "web".into(),
-        key: key.into(),
-        value,
-    }
-}
+
 #[derive(Default)]
 pub struct Metrics {
     pub reused: usize,
@@ -59,8 +68,13 @@ pub struct Metrics {
     pub parse_us: u128,
     pub storage_us: u128,
     pub active: bool,
+    pub writes: u64,
+    pub calls: usize,
+    pub peak: usize,
+    pub database_bytes: u64,
 }
-/// Rebuild module bindings from current disk input. Never pass session overlays.
+/// Consume only current authorized saved inputs. Never pass session overlays.
+/// The temporary runtime closes before returning the CLI query view.
 pub fn reconcile(
     root: &Path,
     p: &mut Project,
@@ -69,101 +83,61 @@ pub fn reconcile(
 ) -> Metrics {
     let start = Instant::now();
     let mut stats = Metrics::default();
-    let owner = p.root.as_str().to_owned();
-    let mut index = open(root, &owner);
-    let snap = index.as_ref().and_then(|db| db.snapshot().ok());
-    let rev = snap.as_ref().map_or(0, |s| s.revision);
-    let manifest = format!("{owner}#web-files-v3");
-    let previous: BTreeMap<String, u64> = snap
-        .as_ref()
-        .and_then(|s| s.get(&manifest).ok())
-        .and_then(|facts| match facts.first()? {
-            Fact::Extension { value, .. } => serde_json::from_slice(value).ok(),
-            _ => None,
-        })
-        .unwrap_or_default();
-    let mut next = BTreeMap::new();
-    let mut changes = vec![];
-    for (name, source_text) in inputs {
-        let (path, text) = (name.as_str(), source_text.as_str());
-        if path.ends_with(".json") || path.ends_with(".yaml") || snap.is_none() {
-            let t = Instant::now();
-            p.put(path, text);
-            stats.parse_us += t.elapsed().as_micros();
-            continue;
-        }
-        let source = digest((path, text));
-        next.insert(path.to_owned(), source);
-        let hit = previous.get(path) == Some(&source);
-        if hit && index_only {
-            stats.reused += 1;
-            stats.discarded += 1;
-            continue;
-        }
-        let uri = file_uri(p, path);
-        let old = snap.as_ref().filter(|_| hit).and_then(|s| s.get(&uri).ok());
-        if let Some(
-            [
-                Fact::Extension {
-                    provider,
-                    key,
-                    value,
-                },
-            ],
-        ) = old.as_deref()
-            && provider == "web"
-            && key == &format!("v1:{source}:{}", digest(value))
-            && let Ok(file) = serde_json::from_slice::<File>(value)
+    let cache = open(root, p.root.as_str());
+    let c = Cancellation::default();
+    let mut degraded = false;
+    for (path, text) in inputs {
+        if let Some(cache) = &cache
+            && !path.ends_with(".json")
+            && !path.ends_with(".yaml")
         {
-            p.snapshot = p.snapshot.wrapping_add(source);
-            p.files.insert(path.into(), file.into());
-            p.texts.insert(path.into(), text.into());
-            stats.reused += 1;
+            let uri = p.file_url(&path).to_string();
+            let source: Arc<str> = text.into();
+            let before = cache.web.parses();
+            let t = Instant::now();
+            let loaded = cache
+                .runtime
+                .apply(&[Change::Saved {
+                    uri: uri.clone(),
+                    text: source.clone(),
+                }])
+                .and_then(|()| cache.session.view(cache.web.spec(), &uri))
+                .and_then(|view| cache.session.facts(&view, &c));
+            if cache.web.parses() != before {
+                stats.parse_us += t.elapsed().as_micros()
+            }
+            if let Ok(data) = loaded {
+                if index_only {
+                    stats.discarded += 1;
+                    continue;
+                }
+                if let Ok(file) = WebAnalysis::decode_file(data.as_slice()) {
+                    p.record_input(&path, &source);
+                    p.files.insert(path.clone(), file.into());
+                    p.texts.insert(path, source);
+                    continue;
+                }
+            }
+            degraded = true;
+            let t = Instant::now();
+            p.put(&path, &source);
+            stats.parse_us += t.elapsed().as_micros();
         } else {
             let t = Instant::now();
-            p.put(path, text);
+            p.put(&path, &text);
             stats.parse_us += t.elapsed().as_micros();
-            if let Some(file) = p.files.get(path)
-                && let Ok(value) = serde_json::to_vec(&**file)
-            {
-                if index_only {
-                    p.files.remove(path);
-                    p.texts.remove(path);
-                    stats.discarded += 1;
-                }
-                let key = format!("v1:{source}:{}", digest(&value));
-                changes.push(Replacement {
-                    uri,
-                    facts: vec![extension(&key, value)],
-                })
-            }
         }
     }
-    stats.active = snap.is_some();
-    drop(snap);
-    if let Some(db) = index.as_mut() {
-        if next != previous {
-            for path in previous.keys().filter(|path| !next.contains_key(*path)) {
-                let uri = file_uri(p, path);
-                changes.push(Replacement { uri, facts: vec![] })
-            }
-            changes.push(Replacement {
-                uri: manifest,
-                facts: vec![extension("files", serde_json::to_vec(&next).unwrap())],
-            })
-        }
-        if !changes.is_empty() {
-            stats.active = db.replace(rev, &changes, &Cancellation::default()).is_ok()
+    if let Some(cache) = cache {
+        stats.peak = cache.budget.peak();
+        stats.calls = cache.web.parses();
+        if let Ok(disk) = cache.runtime.cache_stats() {
+            stats.active = !degraded && disk.last_error.is_none() && disk.reserved_bytes > 0;
+            stats.reused = disk.hits as usize;
+            stats.writes = disk.writes;
+            stats.database_bytes = disk.database_bytes;
         }
     }
     stats.storage_us = start.elapsed().as_micros().saturating_sub(stats.parse_us);
     stats
-}
-fn file_uri(p: &Project, path: &str) -> String {
-    let mut url = p.root.clone();
-    url.path_segments_mut()
-        .unwrap()
-        .pop_if_empty()
-        .extend(path.split('/'));
-    url.into()
 }

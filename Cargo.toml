@@ -1,6 +1,6 @@
 [package]
 name = "hyper-web-lsp"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 license = "MIT"
 publish = false
@@ -11,7 +11,7 @@ persistent = ["hyper-lsp-core/sqlite"]
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
-hyper-lsp-core = { git = "https://github.com/Hok1/hyper-lsp-core", rev = "64d3ee84c6891f454077a622d8148971106ce01d", default-features = false }
+hyper-lsp-core = { git = "https://github.com/Hok1/hyper-lsp-core", rev = "c858cb3d92c7a27d12889955dde39d75f1a446bd", default-features = false }
 percent-encoding = "2"
 regex = "1"
 serde_json = "1"

@@ -8,7 +8,7 @@ import sys
 import tarfile
 import tomllib
 
-from candidate import read, sha
+from candidate import read, sha, smoke
 
 TARGETS = ("x86_64-pc-windows-msvc",)
 
@@ -66,6 +66,8 @@ def main(tag, checks, candidates, selection):
                 assert report["features"] == ([] if variant == "default" else ["persistent"])
                 raw = archive.extractfile("hyper-web-lsp.exe").read()
                 assert sha(raw) == report["measurements"][report["selected"]]["cli_sha256"]
+                assert len(raw) == report["measurements"][report["selected"]]["cli_bytes"]
+                smoke(data, "hyper-web-lsp.exe", version, variant == "persistent")
                 item["report"] = report
         shutil.copyfile(file, dist / name)
         assets.append(item)

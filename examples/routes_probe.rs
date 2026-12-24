@@ -102,7 +102,8 @@ fn main() {
     let base = Url::from_directory_path(&root).unwrap();
     let mode = args[2].as_str();
     let group = args[3].as_str();
-    assert!(matches!(mode, "shared" | "legacy"));
+    let disk = matches!(mode, "cached" | "cached-edit");
+    assert!(matches!(mode, "shared" | "legacy") || disk);
     assert!(matches!(group, "file" | "full" | "js" | "ts" | "vue"));
     let start = Instant::now();
     let mut files = Files::new();
@@ -127,8 +128,25 @@ fn main() {
     let budget = Arc::new(Budget::new(100_000_000));
     let start = Instant::now();
     let mut shared = None;
-    let provider = if mode == "shared" {
-        let rt = Runtime::new("W1", base.as_str(), budget.clone()).unwrap();
+    let provider = if mode == "shared" || disk {
+        let rt = if disk {
+            #[cfg(all(windows, feature = "persistent"))]
+            {
+                let dir = std::path::PathBuf::from(
+                    std::env::var_os("WEB_PROBE_CACHE")
+                        .expect("set an existing private WEB_PROBE_CACHE directory"),
+                )
+                .canonicalize()
+                .unwrap();
+                assert!(!dir.starts_with(&root));
+                Runtime::open_cached("W1", base.as_str(), budget.clone(), &dir, 100_000_000)
+                    .unwrap()
+            }
+            #[cfg(not(all(windows, feature = "persistent")))]
+            panic!("cached mode requires Windows persistent")
+        } else {
+            Runtime::new("W1", base.as_str(), budget.clone()).unwrap()
+        };
         let web = WebAnalysis::install(&rt, base.as_str(), 4_000_000).unwrap();
         rt.apply(&[Change::Rescan { files }]).unwrap();
         let p = web.provider(rt.session("S1").unwrap()).unwrap();
@@ -158,7 +176,9 @@ fn main() {
         assert_eq!(first.len(), 121);
     }
     let mut update_us = None;
-    if let Some(change) = edit {
+    if let Some(change) = edit
+        && mode != "cached"
+    {
         assert!(first.iter().any(|f| f.uri == api
             && f.method == "GET"
             && f.path == "/system/user/list"
@@ -189,6 +209,16 @@ fn main() {
     }
     let retained = shared.as_ref().map(|_| budget.in_use());
     provider.release(&h, None, "probe");
+    #[cfg(all(windows, feature = "persistent"))]
+    let stats = shared
+        .as_ref()
+        .and_then(|(rt, _)| rt.cache_stats().ok())
+        .map(|s| json!({"hits":s.hits,"writes":s.writes,"database_bytes":s.database_bytes}));
+    #[cfg(not(all(windows, feature = "persistent")))]
+    let stats = serde_json::Value::Null;
+    let final_parses = parses();
+    let peak = shared.as_ref().map(|_| budget.peak());
+    drop((h, provider, shared));
     assert_eq!(budget.in_use(), 0);
     println!(
         "{}",
@@ -196,8 +226,8 @@ fn main() {
             "mode":mode,"group":group,"files":count,"routes":first.len(),"pages":pages,
             "reason":reason,"signature":format!("{:016x}",signature(&first)),
             "read_us":read_us,"attach_us":attach_us,"cold_us":cold_us,"hot_us":hot_us,
-            "update_us":update_us,"parses":[cold_parses,hot_parses,parses()],
-            "shared_peak_lease":shared.as_ref().map(|_|budget.peak()),"shared_retained":retained
+            "update_us":update_us,"parses":[cold_parses,hot_parses,final_parses],
+            "disk":stats,"shared_peak_lease":peak,"shared_retained":retained
         })
     );
     if args.get(4).is_some_and(|v| v == "--hold") {

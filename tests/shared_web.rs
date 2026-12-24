@@ -480,3 +480,159 @@ fn route_scan_keeps_declaration_reachability() {
     assert!(!page.complete);
     assert_eq!(web.parses(), 3);
 }
+
+#[cfg(all(windows, feature = "persistent"))]
+#[test]
+fn persistent_provider_reopens_only_authorized_saved_facts() {
+    let path = std::env::temp_dir().join(format!(
+        "web-shared-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir(&path).unwrap();
+    let budget = Arc::new(Budget::new(8_000_000));
+    for (round, (expected_calls, hits, writes)) in
+        [(1, 0, 1), (0, 1, 0), (1, 0, 1)].into_iter().enumerate()
+    {
+        let start = std::time::Instant::now();
+        let rt = Runtime::open_cached("W", ROOT, budget.clone(), &path, 4_000_000).unwrap();
+        let web = WebAnalysis::install(&rt, ROOT, 2_000_000).unwrap();
+        let (a, h) = connect(&rt, &web, "A");
+        let (b, k) = connect(&rt, &web, "B");
+        let text = if round == 2 {
+            "export class Changed {}"
+        } else {
+            "export class Base {} // never-save-comment-7851"
+        };
+        let name = if round == 2 { "Changed" } else { "Base" };
+        rt.apply(&[saved(text)]).unwrap();
+        let opened = start.elapsed();
+        let g = || k.revision();
+        let view = Hosted::new(&k, "B", &g, Some(&b));
+        let d = Document {
+            uri: URI.into(),
+            version: k.read("B", URI).unwrap().version,
+        };
+        let cancelled = Cancellation::default();
+        cancelled.cancel();
+        assert_eq!(
+            view.structure(&view.query("stop", d.clone(), None, 20), &cancelled)
+                .status,
+            Status::Cancelled
+        );
+        assert_eq!(web.parses(), 0);
+        let t = std::time::Instant::now();
+        assert_eq!(symbols(&a, &h, "A").items[0].name, name);
+        let first = t.elapsed();
+        let t = std::time::Instant::now();
+        let page = view.structure(&view.query("s", d, None, 20), &Cancellation::default());
+        assert_eq!(page.items[0].name, name);
+        assert_eq!(page.items[0].selection.start.character, 13);
+        let hot = t.elapsed();
+        let stats = rt.cache_stats().unwrap();
+        assert_eq!(
+            (web.parses(), stats.hits, stats.writes),
+            (expected_calls, hits, writes)
+        );
+        eprintln!(
+            "disk round={round} open={opened:?} first={first:?} second={hot:?} calls={} peak={} {stats:?}",
+            web.parses(),
+            budget.peak()
+        );
+        if round == 0 {
+            rt.apply(&[edit("A", "class DraftOnly7851{}")]).unwrap();
+            assert_eq!(symbols(&a, &h, "A").items[0].name, "DraftOnly7851");
+            assert_eq!(symbols(&b, &k, "B").items[0].name, "Base");
+            assert_eq!(rt.cache_stats().unwrap().writes, 1);
+        }
+        if round == 2 {
+            rt.invalidate(web.spec(), &[URI]).unwrap();
+            assert_eq!(symbols(&a, &h, "A").items[0].name, "Changed");
+            assert_eq!(web.parses(), 2);
+            rt.try_revoke().unwrap();
+            assert!(symbols(&a, &h, "A").items.is_empty());
+        }
+        a.release(&h, None, "done");
+        b.release(&k, None, "done");
+        drop((a, b, h, k, rt));
+        assert_eq!(budget.in_use(), 0);
+        if round == 0 {
+            let data = std::fs::read(path.join("index-v1.sqlite")).unwrap();
+            for secret in ["DraftOnly7851", "never-save-comment-7851"] {
+                assert!(
+                    !data
+                        .windows(secret.len())
+                        .any(|window| window == secret.as_bytes())
+                );
+            }
+            assert!(matches!(
+                Runtime::open_cached("other", ROOT, budget.clone(), &path, 4_000_000),
+                Err(Error::Denied)
+            ));
+        }
+    }
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[cfg(all(windows, feature = "persistent"))]
+#[test]
+fn reopened_config_rebinds_without_reusing_old_edges() {
+    let path = std::env::temp_dir().join(format!(
+        "web-alias-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir(&path).unwrap();
+    for (i, target) in ["one", "two", "missing"].iter().enumerate() {
+        let rt = Runtime::open_cached(
+            "W",
+            ROOT,
+            Arc::new(Budget::new(8_000_000)),
+            &path,
+            4_000_000,
+        )
+        .unwrap();
+        let web = WebAnalysis::install(&rt, ROOT, 2_000_000).unwrap();
+        let cfg = json!({"compilerOptions":{"paths":{"@/service":[target]}}}).to_string();
+        rt.apply(&[
+            put("tsconfig.json", &cfg),
+            saved("import {I} from '@/service'; class A implements I {}"),
+            put("one.ts", "export interface I {}"),
+            put("two.ts", "export interface I {}"),
+        ])
+        .unwrap();
+        let (p, h) = connect(&rt, &web, "A");
+        let generation = || h.revision();
+        let view = Hosted::new(&h, "A", &generation, Some(&p));
+        let query = view.query(
+            "links",
+            Document {
+                uri: URI.into(),
+                version: 1,
+            },
+            None,
+            20,
+        );
+        let result = view.relations(&query, &Cancellation::default());
+        if i == 2 {
+            assert_eq!(result.status, Status::Partial);
+            assert!(result.items.is_empty());
+        } else {
+            assert_eq!(result.items.len(), 1);
+            assert_eq!(
+                result.items[0].target.document.uri,
+                format!("{ROOT}{target}.ts")
+            );
+        }
+        assert_eq!(web.parses(), if i == 0 { 3 } else { 0 });
+        assert_eq!(rt.cache_stats().unwrap().hits, if i == 0 { 0 } else { 3 });
+        p.release(&h, None, "done");
+    }
+    std::fs::remove_dir_all(path).unwrap();
+}

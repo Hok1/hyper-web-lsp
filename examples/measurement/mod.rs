@@ -1,11 +1,13 @@
 use hyper_lsp_core::{
-    Cancellation, Document, Handle, MemoryHost,
+    Budget, Cancellation, Change, Document, Handle,
     hosted::{Hosted, HostedProvider},
+    shared::Runtime,
 };
 use std::sync::Arc;
 
 pub fn probe(h: &Handle, p: Option<&dyn HostedProvider>) {
-    let v = Hosted::new(h, "bench", &|| 1, p);
+    let generation = || h.revision();
+    let v = Hosted::new(h, "bench", &generation, p);
     let q = v.query(
         "structure",
         Document {
@@ -19,15 +21,12 @@ pub fn probe(h: &Handle, p: Option<&dyn HostedProvider>) {
     let relations = v.relations(&q, &Cancellation::default()).items.len();
     println!("{count} {relations}");
 }
-pub fn host() -> Arc<MemoryHost> {
-    Arc::new(MemoryHost::new(
-        "file:///sample/",
-        1_000_000,
-        1,
-        [(
-            "file:///sample/main.ts".into(),
-            "interface I {} class C implements I {}".into(),
-        )]
-        .into(),
-    ))
+pub fn host() -> Runtime {
+    let rt = Runtime::new("W", "file:///sample/", Arc::new(Budget::new(2_000_000))).unwrap();
+    rt.apply(&[Change::Saved {
+        uri: "file:///sample/main.ts".into(),
+        text: "interface I {} class C implements I {}".into(),
+    }])
+    .unwrap();
+    rt
 }
