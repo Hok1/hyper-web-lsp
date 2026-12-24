@@ -233,11 +233,14 @@ impl Project {
             ..Self::default()
         }
     }
-    pub fn put(&mut self, path: &str, s: &str) {
+    fn record_input(&mut self, path: &str, s: &str) {
         use std::hash::{DefaultHasher, Hash, Hasher};
         let mut h = DefaultHasher::new();
         (path, s).hash(&mut h);
         self.snapshot = self.snapshot.wrapping_add(h.finish());
+    }
+    pub fn put(&mut self, path: &str, s: &str) {
+        self.record_input(path, s);
         if path == "package.json" {
             let meta: Value = serde_json::from_str(s).unwrap_or_default();
             let w = &meta["workspaces"];

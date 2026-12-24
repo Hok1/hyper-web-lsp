@@ -173,3 +173,32 @@ fn react_in_core_lease() {
     r.document = Some(doc);
     assert!(collect(&p, &h, &r, &token).items.is_empty());
 }
+#[test]
+fn leased_snapshot_is_released() {
+    let host = Arc::new(host());
+    let p = create_provider(host.clone(), json!({"rootUri":"file:///fixture/"}));
+    let h = p.attach("W1", json!({}), 1_000_000).unwrap();
+    let r = request();
+    let token = Cancellation::default();
+    assert!(collect(&p, &h, &r, &token).direct(&r).is_some());
+    // The caller can spend the remainder, but cannot overbook active analysis state.
+    assert!(matches!(
+        host.reserve(2_000_000),
+        Err(Error::BudgetExceeded)
+    ));
+    let _other = host.reserve(1_000_000).unwrap();
+    assert!(collect(&p, &h, &r, &token).direct(&r).is_some());
+    p.apply(
+        &h,
+        &[Change::Saved {
+            uri: "file:///fixture/src/api/user.ts".into(),
+            text: "export function renamed() {}".into(),
+        }],
+    )
+    .unwrap();
+    let mut updated = r.clone();
+    updated.revision = h.revision();
+    assert!(collect(&p, &h, &updated, &token).items.is_empty());
+    p.release(&h, Some("S1"), "closed");
+    assert!(host.reserve(1_000_000).is_ok());
+}

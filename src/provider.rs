@@ -4,10 +4,16 @@ use serde_json::Value;
 use std::sync::{Arc, Mutex};
 use url::Url;
 
+#[derive(Default)]
+struct Cache {
+    generation: u64,
+    snapshot: Option<(String, Project, Lease)>,
+}
 /// One host and one authorized root per provider instance.
 pub struct WebProvider {
     host: Arc<dyn HostServices>,
     root: Option<Url>,
+    cache: Mutex<Cache>,
     attached: Mutex<Option<(String, usize, usize)>>,
 }
 pub fn create_provider(host: Arc<dyn HostServices>, config: Value) -> WebProvider {
@@ -24,6 +30,7 @@ pub fn create_provider(host: Arc<dyn HostServices>, config: Value) -> WebProvide
         host,
         root,
         attached: Mutex::default(),
+        cache: Mutex::default(),
     }
 }
 impl LanguageProvider for WebProvider {
@@ -86,6 +93,17 @@ impl LanguageProvider for WebProvider {
             }
             *state = None;
         }
+        {
+            let mut cache = self.cache.lock().unwrap();
+            cache.generation = cache.generation.wrapping_add(1);
+            if cache
+                .snapshot
+                .as_ref()
+                .is_some_and(|(s, _, _)| session.is_none_or(|id| id == s))
+            {
+                cache.snapshot = None
+            }
+        }
         h.release(session)
     }
     fn query(&self, h: &Handle, r: &Request, c: &Cancellation, receive: &mut dyn FnMut(Page)) {
@@ -147,7 +165,21 @@ impl WebProvider {
         if r.workspace_id != h.workspace || r.revision != h.revision() {
             return Err(Status::Stale);
         }
-        let _lease = h.reserve(cap).map_err(|_| Status::BudgetExceeded)?;
+        let (generation, old) = {
+            let mut cache = self.cache.lock().unwrap();
+            (cache.generation, cache.snapshot.take())
+        };
+        let (mut prior, lease) = match old {
+            Some((session, project, lease)) => (
+                if session == r.session_id {
+                    Some(project)
+                } else {
+                    None
+                },
+                lease,
+            ),
+            None => (None, h.reserve(cap).map_err(|_| Status::BudgetExceeded)?),
+        };
         let mut project = Project::at(self.root.clone().ok_or(Status::Error)?);
         let mut left = cap;
         let mut uris = h.list();
@@ -172,7 +204,17 @@ impl WebProvider {
                 left = left
                     .checked_sub(s.text.len().saturating_mul(8).saturating_add(1024))
                     .ok_or(Status::BudgetExceeded)?;
-                project.put(path, &s.text);
+                // Recheck every host snapshot. Never reuse bindings from another session.
+                if let Some(prev) = prior.as_mut()
+                    && prev.texts.get(path) == Some(&s.text)
+                    && let Some(file) = prev.files.remove(path)
+                {
+                    project.record_input(path, &s.text);
+                    project.files.insert(path.into(), file);
+                    project.texts.insert(path.into(), s.text);
+                } else {
+                    project.put(path, &s.text)
+                }
                 Ok(())
             };
         for uri in uris {
@@ -203,9 +245,22 @@ impl WebProvider {
                 read(&mut project, &path, &declarations[&path])?
             }
         }
-        Ok(project.query_checked(
+        drop(prior);
+        let result = project.query_checked(
             &serde_json::to_value(r).map_err(|_| Status::Error)?,
             &|| c.cancelled(),
-        ))
+        );
+        if c.cancelled() {
+            return Err(Status::Cancelled);
+        }
+        if h.revision() != r.revision {
+            return Err(Status::Stale);
+        }
+        let mut cache = self.cache.lock().unwrap();
+        if generation != cache.generation {
+            return Err(Status::Stale);
+        }
+        cache.snapshot = Some((r.session_id.clone(), project, lease));
+        Ok(result)
     }
 }
