@@ -31,11 +31,15 @@ fn run() -> io::Result<()> {
     }
     let start = std::time::Instant::now();
     let mut stats = Stats::default();
-    let p = load(Path::new(&root.ok_or_else(invalid)?), &mut stats)?;
+    let p = load(
+        Path::new(&root.ok_or_else(invalid)?),
+        &mut stats,
+        op == "index",
+    )?;
     if op == "index" {
         println!(
             "{}",
-            json!({"status":"ok","files":p.file_count(),"parsed":stats.parsed,"reused":stats.reused,"scanUs":stats.scan,"readUs":stats.read,"parseUs":stats.parse,"persistent":stats.active,"persistUs":stats.persist,"elapsedMicros":start.elapsed().as_micros()})
+            json!({"status":"ok","files":stats.parsed+stats.reused,"parsed":stats.parsed,"reused":stats.reused,"scanUs":stats.scan,"readUs":stats.read,"parseUs":stats.parse,"persistent":stats.active,"persistUs":stats.persist,"elapsedMicros":start.elapsed().as_micros()})
         );
         return Ok(());
     }
@@ -70,7 +74,7 @@ struct Stats {
     parsed: usize,
     reused: usize,
 }
-fn load(root: &Path, stats: &mut Stats) -> io::Result<Project> {
+fn load(root: &Path, stats: &mut Stats, _index_only: bool) -> io::Result<Project> {
     let scan = std::time::Instant::now();
     let root = root.canonicalize()?;
     let url = Url::from_directory_path(&root).map_err(|_| invalid())?;
@@ -92,7 +96,7 @@ fn load(root: &Path, stats: &mut Stats) -> io::Result<Project> {
             {
                 continue;
             }
-            if !path.canonicalize()?.starts_with(&root) {
+            if ty.is_dir() && !path.canonicalize()?.starts_with(&root) {
                 continue;
             }
             if ty.is_dir() {
@@ -131,20 +135,21 @@ fn load(root: &Path, stats: &mut Stats) -> io::Result<Project> {
     }
     inputs.sort_unstable_by(|a, b| a.rel.cmp(&b.rel));
     let start = std::time::Instant::now();
-    read_batch(&mut inputs, &mut remaining)?;
+    read_batch(&mut inputs, &mut remaining, &root)?;
     stats.read = start.elapsed().as_micros();
     #[cfg(feature = "persistent")]
     {
         let m = hyper_web_lsp::storage::reconcile(
             &root,
             &mut p,
-            inputs.iter().map(|i| (i.rel.as_str(), i.source.as_str())),
+            inputs.into_iter().map(|i| (i.rel, i.source)),
+            _index_only && declarations.is_empty(),
         );
         stats.reused = m.reused;
         stats.persist = m.storage_us;
         stats.parse = m.parse_us;
         stats.active = m.active;
-        drop(inputs);
+        stats.parsed = m.discarded;
     }
     #[cfg(not(feature = "persistent"))]
     {
@@ -166,7 +171,8 @@ fn load(root: &Path, stats: &mut Stats) -> io::Result<Project> {
         }
     }
     stats.scan = scan.elapsed().as_micros() - stats.read - stats.parse - stats.persist;
-    stats.parsed = p.file_count() - stats.reused;
+    stats.parsed += p.file_count();
+    stats.parsed -= stats.reused;
     Ok(p)
 }
 struct Input {
@@ -176,7 +182,7 @@ struct Input {
     source: String,
 }
 
-fn read_batch(inputs: &mut [Input], remaining: &mut u64) -> io::Result<()> {
+fn read_batch(inputs: &mut [Input], remaining: &mut u64, root: &Path) -> io::Result<()> {
     for input in inputs.iter() {
         *remaining = remaining
             .checked_sub(input.len)
@@ -189,7 +195,7 @@ fn read_batch(inputs: &mut [Input], remaining: &mut u64) -> io::Result<()> {
     // Standalone only. Bound both queued bytes and outstanding OS reads.
     let workers = std::thread::available_parallelism()
         .map_or(2, usize::from)
-        .min(10);
+        .min(12);
     let chunk = inputs.len().div_ceil(workers).max(32);
     std::thread::scope(|scope| {
         let mut jobs = vec![];
@@ -198,6 +204,9 @@ fn read_batch(inputs: &mut [Input], remaining: &mut u64) -> io::Result<()> {
                 scope,
                 move || -> io::Result<()> {
                     for input in batch {
+                        if !input.path.canonicalize()?.starts_with(root) {
+                            return Err(invalid());
+                        }
                         let mut limit = input.len;
                         input.source = read_source(&input.path, &mut limit)?;
                         if limit != 0 {
@@ -267,7 +276,7 @@ fn stdio() -> io::Result<()> {
                     .and_then(|s| Url::parse(s).ok())
                     .and_then(|u| u.to_file_path().ok());
                 project = Some(if let Some(root) = root {
-                    load(&root, &mut Stats::default())?
+                    load(&root, &mut Stats::default(), false)?
                 } else {
                     Project::default()
                 });

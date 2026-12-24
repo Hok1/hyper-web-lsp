@@ -5,7 +5,7 @@ use hyper_lsp_core::{
     index::{Index, PROJECT_BYTES},
 };
 use std::{
-    collections::BTreeSet,
+    collections::BTreeMap,
     hash::{DefaultHasher, Hash, Hasher},
     path::{Path, PathBuf},
     time::Instant,
@@ -30,7 +30,7 @@ fn open(root: &Path, owner: &str) -> Option<Index> {
         return None;
     }
     let dir = home
-        .join("hyper-web-lsp/v1")
+        .join("hyper-web-lsp/v2")
         .join(format!("{:016x}", digest(owner)));
     let ancestor = dir.ancestors().find(|p| p.exists())?.canonicalize().ok()?;
     if ancestor.starts_with(root) {
@@ -55,15 +55,17 @@ fn extension(key: &str, value: Vec<u8>) -> Fact {
 #[derive(Default)]
 pub struct Metrics {
     pub reused: usize,
+    pub discarded: usize,
     pub parse_us: u128,
     pub storage_us: u128,
     pub active: bool,
 }
 /// Rebuild module bindings from current disk input. Never pass session overlays.
-pub fn reconcile<'a>(
+pub fn reconcile(
     root: &Path,
     p: &mut Project,
-    inputs: impl Iterator<Item = (&'a str, &'a str)>,
+    inputs: impl Iterator<Item = (String, String)>,
+    index_only: bool,
 ) -> Metrics {
     let start = Instant::now();
     let mut stats = Metrics::default();
@@ -71,8 +73,8 @@ pub fn reconcile<'a>(
     let mut index = open(root, &owner);
     let snap = index.as_ref().and_then(|db| db.snapshot().ok());
     let rev = snap.as_ref().map_or(0, |s| s.revision);
-    let manifest = format!("{owner}#web-files-v1");
-    let previous: BTreeSet<String> = snap
+    let manifest = format!("{owner}#web-files-v2");
+    let previous: BTreeMap<String, u64> = snap
         .as_ref()
         .and_then(|s| s.get(&manifest).ok())
         .and_then(|facts| match facts.first()? {
@@ -80,27 +82,26 @@ pub fn reconcile<'a>(
             _ => None,
         })
         .unwrap_or_default();
-    let mut next = BTreeSet::new();
+    let mut next = BTreeMap::new();
     let mut changes = vec![];
-    for (path, text) in inputs {
+    for (name, source_text) in inputs {
+        let (path, text) = (name.as_str(), source_text.as_str());
         if path.ends_with(".json") || path.ends_with(".yaml") || snap.is_none() {
             let t = Instant::now();
             p.put(path, text);
             stats.parse_us += t.elapsed().as_micros();
             continue;
         }
-        let mut url = p.root.clone();
-        url.path_segments_mut()
-            .unwrap()
-            .pop_if_empty()
-            .extend(path.split('/'));
-        let uri = url.to_string();
-        next.insert(uri.clone());
         let source = digest((path, text));
-        let old = snap
-            .as_ref()
-            .filter(|_| previous.contains(&uri))
-            .and_then(|s| s.get(&uri).ok());
+        next.insert(path.to_owned(), source);
+        let hit = previous.get(path) == Some(&source);
+        if hit && index_only {
+            stats.reused += 1;
+            stats.discarded += 1;
+            continue;
+        }
+        let uri = file_uri(p, path);
+        let old = snap.as_ref().filter(|_| hit).and_then(|s| s.get(&uri).ok());
         if let Some(
             [
                 Fact::Extension {
@@ -125,6 +126,11 @@ pub fn reconcile<'a>(
             if let Some(file) = p.files.get(path)
                 && let Ok(value) = serde_json::to_vec(&**file)
             {
+                if index_only {
+                    p.files.remove(path);
+                    p.texts.remove(path);
+                    stats.discarded += 1;
+                }
                 let key = format!("v1:{source}:{}", digest(&value));
                 changes.push(Replacement {
                     uri,
@@ -137,11 +143,9 @@ pub fn reconcile<'a>(
     drop(snap);
     if let Some(db) = index.as_mut() {
         if next != previous {
-            for uri in previous.difference(&next) {
-                changes.push(Replacement {
-                    uri: uri.clone(),
-                    facts: vec![],
-                })
+            for path in previous.keys().filter(|path| !next.contains_key(*path)) {
+                let uri = file_uri(p, path);
+                changes.push(Replacement { uri, facts: vec![] })
             }
             changes.push(Replacement {
                 uri: manifest,
@@ -154,4 +158,12 @@ pub fn reconcile<'a>(
     }
     stats.storage_us = start.elapsed().as_micros().saturating_sub(stats.parse_us);
     stats
+}
+fn file_uri(p: &Project, path: &str) -> String {
+    let mut url = p.root.clone();
+    url.path_segments_mut()
+        .unwrap()
+        .pop_if_empty()
+        .extend(path.split('/'));
+    url.into()
 }
