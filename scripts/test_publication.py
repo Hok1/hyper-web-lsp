@@ -12,3 +12,7 @@ class Gate(unittest.TestCase):
                                conclusion="failure", path="other", repository={}).items():
             with self.assertRaises(ValueError):
                 validate({**run, key: value}, "abc", "a/b", "web")
+
+    def test_windows_only(self):
+        from publication import TARGETS
+        self.assertEqual(TARGETS, ("x86_64-pc-windows-msvc",))

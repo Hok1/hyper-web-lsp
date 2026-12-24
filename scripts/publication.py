@@ -3,14 +3,14 @@ import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import tarfile
 import tomllib
 
 from candidate import read, sha
 
-TARGETS = ("x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc",
-           "x86_64-apple-darwin", "aarch64-apple-darwin")
+TARGETS = ("x86_64-pc-windows-msvc",)
 
 
 def validate(run, commit, repo, workflow):
@@ -21,7 +21,9 @@ def validate(run, commit, repo, workflow):
         raise ValueError("Expected a successful main push at the release commit")
 
 
-def main(tag, checks, candidates):
+def main(tag, checks, candidates, selection):
+    assert selection in ("default", "persistent", "both")
+    variants = ["default", "persistent"] if selection == "both" else [selection]
     commit = read("git", "rev-parse", "HEAD")
     repo = os.environ["GITHUB_REPOSITORY"]
     assert commit == os.environ["GITHUB_SHA"]
@@ -30,7 +32,7 @@ def main(tag, checks, candidates):
         run = json.loads(read("gh", "api", f"repos/{repo}/actions/runs/{run_id}"))
         validate(run, commit, repo, workflow)
 
-    cargo = tomllib.loads(Path("Cargo.toml").read_text())
+    cargo = tomllib.loads(Path("Cargo.toml").read_text(encoding="utf8"))
     version = cargo["package"]["version"]
     pin = cargo["dependencies"]["hyper-lsp-core"]["rev"]
     assert tag == f"v{version}"
@@ -38,8 +40,9 @@ def main(tag, checks, candidates):
     dist = Path("release")
     dist.mkdir()
     assets = []
-    for target in (*TARGETS, "source"):
-        stem = f"{prefix}-{target}"
+    for variant in (*variants, "source"):
+        target = "source" if variant == "source" else TARGETS[0]
+        stem = prefix + ("-source" if variant == "source" else f"-{target}-{variant}")
         name = stem + ".tar.gz" if target == "source" else stem + ".tar.xz"
         file = Path("incoming", name)
         data = file.read_bytes()
@@ -48,16 +51,21 @@ def main(tag, checks, candidates):
             if target == "source":
                 assert archive.pax_headers["comment"] == commit
                 for path in ("Cargo.toml", "Cargo.lock", "docs/CORE_REVISION"):
-                    assert archive.extractfile(prefix + "/" + path).read() == Path(path).read_bytes()
+                    source = archive.extractfile(prefix + "/" + path).read()
+                    assert source.replace(b"\r\n", b"\n") == subprocess.check_output(["git", "show", "HEAD:" + path])
                 manifest = tomllib.loads(archive.extractfile(prefix + "/Cargo.toml").read().decode())
                 assert manifest["dependencies"]["hyper-lsp-core"]["rev"] == pin
             else:
-                report = json.loads(Path("incoming", stem + ".json").read_text())
+                report = json.loads(Path("incoming", stem + ".json").read_text(encoding="utf8"))
                 identity = json.load(archive.extractfile("build.json"))
                 assert all(report[k] == v for k, v in identity.items())
                 assert (report["commit"], report["version"], report["core"]) == (commit, version, pin)
                 assert report["target"] == target and report["asset"] == name
                 assert report["sha256"] == item["sha256"] and report["bytes"] == len(data)
+                assert report["variant"] == variant
+                assert report["features"] == ([] if variant == "default" else ["persistent"])
+                raw = archive.extractfile("hyper-web-lsp.exe").read()
+                assert sha(raw) == report["measurements"][report["selected"]]["cli_sha256"]
                 item["report"] = report
         shutil.copyfile(file, dist / name)
         assets.append(item)

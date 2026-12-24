@@ -34,7 +34,7 @@ def pack(files, target):
     return lzma.compress(buf.getvalue(), filters=filters)
 
 
-def smoke(data, binary, version):
+def smoke(data, binary, version, persistent):
     with tempfile.TemporaryDirectory() as tmp:
         exe = Path(tmp) / binary
         with tarfile.open(fileobj=io.BytesIO(data), mode="r:xz") as tar:
@@ -42,9 +42,9 @@ def smoke(data, binary, version):
         exe.chmod(0o755)
         os.environ["HYPER_WEB_CACHE_DIR"] = str(Path(tmp) / "cache")
         assert read(exe, "--version") == version
-        for reused in (0, 2):
+        for reused in (0, 2 if persistent else 0):
             idx = json.loads(read(exe, "index", "--root", "examples/users", "--json"))
-            assert idx["persistent"] and idx["reused"] == reused
+            assert idx["persistent"] == persistent and idx["reused"] == reused
         reply = json.loads(read(exe, "query", "--root", "examples/users",
                                 "--request", "examples/request.json", "--json"))
         assert reply["items"][0]["path"] == "/system/user/list"
@@ -84,7 +84,10 @@ def notices():
     return "\n\n".join(lines).encode()
 
 
-def main(target):
+def main(target, variant):
+    assert target == "x86_64-pc-windows-msvc"
+    persistent = variant == "persistent"
+    flags = ["--features", "persistent"] if persistent else ["--no-default-features"]
     commit = read("git", "rev-parse", "HEAD")
     assert commit == os.environ["GITHUB_SHA"]
     assert f"host: {target}" in read("rustc", "-vV")
@@ -94,11 +97,11 @@ def main(target):
     assert Path("docs/CORE_REVISION").read_text().strip() == core
     lock = subprocess.check_output(["git", "show", "HEAD:Cargo.lock"])
     assert ("#" + core).encode() in lock
-    stem = f"hyper-web-lsp-{version}-{target}"
+    stem = f"hyper-web-lsp-{version}-{target}-{variant}"
     binary = "hyper-web-lsp" + (".exe" if os.name == "nt" else "")
     identity = dict(commit=commit, version=version, target=target, core=core,
                     cargo_lock_sha256=sha(lock), rustc=read("rustc", "-V"),
-                    features=["persistent"])
+                    features=["persistent"] if persistent else [], variant=variant)
     common = {"LICENSE": Path("LICENSE").read_bytes(), "NOTICES.txt": notices(),
               "build.json": json.dumps(identity, indent=2).encode()}
     results = {}
@@ -107,11 +110,11 @@ def main(target):
         ("baseline", {}), ("compact", {"OPT_LEVEL": "z", "LTO": "fat", "CODEGEN_UNITS": "1"})]:
         env = dict(os.environ, **{"CARGO_PROFILE_RELEASE_" + k: v for k, v in options.items()})
         build = ["cargo", "build", "--release", "--offline", "--locked"]
-        subprocess.run(build + ["--features", "persistent", "--bin", "hyper-web-lsp"], env=env, check=True)
+        subprocess.run(build + flags + ["--bin", "hyper-web-lsp"], env=env, check=True)
         raw = Path("target/release", binary).read_bytes()
         archive = pack({binary: raw, **common}, target)
-        smoke(archive, binary, version)
-        subprocess.run(build + ["--no-default-features", "--example", "host_base",
+        smoke(archive, binary, version, persistent)
+        subprocess.run(build + flags + ["--example", "host_base",
                                 "--example", "host_web"], env=env, check=True)
         sizes = []
         for name, expected in [("host_base", "0 0"), ("host_web", "2 2")]:
@@ -120,12 +123,6 @@ def main(target):
             sizes.append(exe.stat().st_size)
         results[label] = dict(cli_bytes=len(raw), cli_sha256=sha(raw), archive_bytes=len(archive),
                               host_base=sizes[0], host_web=sizes[1], hosted_delta=sizes[1]-sizes[0])
-        if label == "compact":
-            subprocess.run(build + ["--no-default-features", "--bin", "hyper-web-lsp"],
-                           env=env, check=True)
-            transient = Path("target/release", binary).read_bytes()
-            results[label]["diagnostic_without_persistent_bytes"] = len(
-                pack({binary: transient, **common}, target))
         print(label, results[label], flush=True)
         if best is None or len(archive) < len(best[1]):
             best = (label, archive)
@@ -140,4 +137,5 @@ def main(target):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    for variant in ("default", "persistent"):
+        main(sys.argv[1], variant)

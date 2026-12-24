@@ -2,6 +2,10 @@ name: Publish verified Web
 on:
   workflow_dispatch:
     inputs:
+      selection:
+        required: true
+        type: choice
+        options: [persistent, default, both]
       tag:
         required: true
         type: string
@@ -18,13 +22,17 @@ concurrency: web-release
 jobs:
   publish:
     if: github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
+    runs-on: windows-latest
     env:
+      SELECTION: ${{ inputs.selection }}
       TAG: ${{ inputs.tag }}
       CHECKS: ${{ inputs.checks }}
       CANDIDATES: ${{ inputs.candidates }}
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - uses: actions/download-artifact@v4
         with:
           github-token: ${{ github.token }}
@@ -33,21 +41,23 @@ jobs:
           merge-multiple: true
           path: incoming
       - name: Verify and publish without replacing any tag
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          python3 -B scripts/publication.py "$TAG" "$CHECKS" "$CANDIDATES"
+          python -B scripts/publication.py "$TAG" "$CHECKS" "$CANDIDATES" "$SELECTION"
           (cd release && sha256sum -c SHA256SUMS)
           refs=$(git ls-remote origin "refs/tags/$TAG")
           test -z "$refs"
           {
             echo "Web $TAG built from $GITHUB_SHA. See manifest.json for the pinned Core revision, profiles and host measurements."
             echo
-            echo 'Persistent CLI archives include SQLite. The source crate is for local Cargo path use.'
+            echo 'Windows x64. Default uses memory indexing. Persistent includes SQLite. The source crate is for local Cargo path use.'
             echo
             for f in release/*; do echo "- $(basename "$f") — $(stat -c%s "$f") bytes"; done
           } > notes.md
+          export MSYS_NO_PATHCONV=1
           gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "Web $TAG" --notes-file notes.md release/*
           gh release download "$TAG" --dir verify
           diff -qr release verify

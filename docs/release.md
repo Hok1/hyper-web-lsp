@@ -1,22 +1,22 @@
-# Web release
+# Windows x64 release
 
-Use the Cargo version with a v prefix. Keep the exact Core Git revision in Cargo.toml, Cargo.lock and docs/CORE_REVISION. No registry upload. The Git source tar.gz preserves the Core pin that registry packaging would remove. Extract the source crate for local path use. Native tar.xz files contain the persistent CLI, build identity and notices.
+The only native target is x86_64-pc-windows-msvc. Use the Cargo version with a v prefix. Keep the Core Git revision in Cargo.toml, Cargo.lock and docs/CORE_REVISION. The source tar.gz preserves the Git dependency for local Cargo path use. No registry upload.
 
-On each native runner with stable Rust and Python 3.12 reproduce the candidate from a clean checkout.
+On a clean checkout in Windows Git Bash with stable Rust and Python 3.12 run the following.
 
 ```sh
 export GITHUB_SHA=$(git rev-parse HEAD)
 cargo fetch --locked
-git archive --prefix=hyper-web-lsp-0.1.0/ --format=tar.gz -o hyper-web-lsp-0.1.0-source.tar.gz HEAD # Linux
-python scripts/candidate.py "$(rustc -vV | sed -n 's/^host: //p')"
+python scripts/candidate.py x86_64-pc-windows-msvc
+git archive --prefix=hyper-web-lsp-0.1.0/ --format=tar.gz -o dist/hyper-web-lsp-0.1.0-source.tar.gz HEAD
 ```
 
-Both stripped builds must pass extracted CLI index/reuse, HTTP query, Vue stdio and minimal host probes. Compare thin LTO with size optimization z, fat LTO and one codegen unit. Ship the smaller verified persistent archive. The diagnostic build without persistence only estimates the impact of that feature with identical companion files. Hosted delta subtracts the Core control executable from the Web host with default features. Desktop integration size remains unmeasured. The archive goal is below 1,000,000 bytes.
+CI verifies default in-memory indexing and optional persistent SQLite reuse independently. Both variants must pass extracted CLI index, HTTP query, Vue stdio and minimal host probes. Compare stripped thin LTO with size optimization z, fat LTO and one codegen unit. Select the smaller verified archive per variant. Hosted delta subtracts the control host with the same features. Desktop integration size remains unmeasured. The archive goal is below 1,000,000 bytes.
 
-After both main push runs succeed for the same commit and release approval is confirmed, dispatch once with an unused tag. Check the published assets on download.
+After both Windows main push runs succeed at one commit, dispatch once with an unused tag and only the approved selection (default, persistent or both). Each archive has the same executable name. Extract to separate directories. SHA-256 verifies integrity. No Authenticode signature is implied.
 
 ```sh
-gh workflow run publish.yml --ref main -f tag=v0.1.0 -f checks=CHECK_RUN_ID -f candidates=CANDIDATE_RUN_ID
+gh workflow run publish.yml --ref main -f tag=v0.1.0 -f checks=CHECK_RUN_ID -f candidates=CANDIDATE_RUN_ID -f selection=APPROVED_SELECTION
 gh release download v0.1.0 --dir verified
 (cd verified && sha256sum -c SHA256SUMS)
 ```
