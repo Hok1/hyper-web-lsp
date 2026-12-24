@@ -78,6 +78,15 @@ impl View<'_> {
             self.gap = true;
             return Ok(());
         }
+        // A sibling star cannot prove uniqueness if scan skipped an
+        // unsupported namespace, type-only star, or commented star.
+        if n.kind() == "namespace_export"
+            || (n.kind() == "export_statement"
+                && n.children(&mut n.walk()).any(|x| x.kind() == "*")
+                && !n.child(1).is_some_and(|x| x.kind() == "*"))
+        {
+            self.gap = true;
+        }
         if n.kind() == "namespace_import"
             && let Some(alias) = n.named_child(0)
             && let Some(stmt) = n.parent().and_then(|clause| clause.parent())

@@ -386,6 +386,8 @@ fn star_exports_need_one_proven_origin() {
         ("export {I} from './base'", 1),
         ("export interface I {}", 0),
         ("export * from './missing'", 0),
+        ("export * as I from './base'", 0),
+        ("export /* indirect */ * from './missing'", 0),
         ("export * from './index'", 0),
         ("export {Missing as I} from './base'", 0),
     ] {
