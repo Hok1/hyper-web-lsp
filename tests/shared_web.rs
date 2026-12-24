@@ -697,3 +697,61 @@ fn ruoyi_routes_before_typescript_barrel_navigation() {
     assert_eq!(missing.status, Status::Partial);
     assert_eq!(web.parses(), before + 1);
 }
+
+#[cfg(windows)]
+#[test]
+fn released_batch_requires_fresh_authorization() {
+    let budget = Arc::new(Budget::new(8_000_000));
+    #[cfg(feature = "persistent")]
+    let path = std::env::temp_dir().join(format!(
+        "web-release-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    #[cfg(feature = "persistent")]
+    let rt = {
+        std::fs::create_dir(&path).unwrap();
+        Runtime::open_cached("W", ROOT, budget.clone(), &path, 4_000_000).unwrap()
+    };
+    #[cfg(not(feature = "persistent"))]
+    let rt = Runtime::new("W", ROOT, budget.clone()).unwrap();
+    let web = WebAnalysis::install(&rt, ROOT, 2_000_000).unwrap();
+    let session = rt.session("A").unwrap();
+    let p = web.provider(session.clone()).unwrap();
+    let h = p.attach("W", json!({}), 1_000_000).unwrap();
+    let c = Cancellation::default();
+    let source = "export class Base {} // 中文";
+    rt.apply(&[saved(source)]).unwrap();
+    let revision = h.revision();
+    assert_eq!(symbols(&p, &h, "A").items[0].name, "Base");
+    assert_eq!(web.parses(), 1);
+    assert_eq!(
+        rt.release_saved(&session, revision, &[URI], &c).unwrap(),
+        source.len()
+    );
+    assert!(h.read("A", URI).is_err());
+    assert!(symbols(&p, &h, "A").items.is_empty());
+    rt.apply(&[saved(source)]).unwrap();
+    assert!(matches!(
+        rt.release_saved(&session, revision, &[URI], &c),
+        Err(Error::Stale)
+    ));
+    assert_eq!(symbols(&p, &h, "A").items[0].name, "Base");
+    let parses = if cfg!(feature = "persistent") { 1 } else { 2 };
+    assert_eq!(web.parses(), parses);
+    #[cfg(feature = "persistent")]
+    assert_eq!(rt.cache_stats().unwrap().hits, 1);
+    rt.release_saved(&session, h.revision(), &[URI], &c)
+        .unwrap();
+    rt.apply(&[saved("export class Changed {}")]).unwrap();
+    assert_eq!(symbols(&p, &h, "A").items[0].name, "Changed");
+    assert_eq!(web.parses(), parses + 1);
+    p.release(&h, None, "done");
+    drop((h, p, session, rt));
+    assert_eq!(budget.in_use(), 0);
+    #[cfg(feature = "persistent")]
+    std::fs::remove_dir_all(path).unwrap();
+}
