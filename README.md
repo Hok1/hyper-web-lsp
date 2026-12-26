@@ -1,6 +1,6 @@
 # hyper-web-lsp
 
-Rust 编写的离线 Web 导航原型，提供 `hyper_web_lsp` 库与 `hyper-web-lsp` 命令。当前版本 0.1.3。输入仅限可信宿主提供的快照，或用户明确指定的本地工程根。分析不启动项目脚本、包管理器或网络请求。
+Rust 编写的离线 Web 导航原型，提供 `hyper_web_lsp` 库与 `hyper-web-lsp` 命令。当前版本 0.1.4。输入仅限可信宿主提供的快照，或用户明确指定的本地工程根。分析不启动项目脚本、包管理器或网络请求。
 
 ## 构建与运行
 
@@ -44,9 +44,11 @@ cargo test --offline --locked --test process stdio_vue
 
 [RuoYi 四入口复核表和 HTTP 双向夹具](docs/g2/README.md)包含 23 个真实导航位置、2 个未挂载依赖负例及 17 对静态路由。
 
-已固定 [Core 0.1.3](docs/CORE_REVISION) 的 `27de6fd9ac58bda3bf256ddd8e1f57b82f88e5c9`，default-features=false。H1 仍为草案。跨文件关系与升级前实测见 [候选回执](docs/relations-candidate.md)。共享 Runtime 和部署说明见 [持久化回执](docs/persisted-web.md)。
+已固定 [Core 0.1.4](docs/CORE_REVISION) 的 `8e1b28e568a1364865430d124597695585d1404b`，default-features=false。H1 仍为草案。跨文件关系与升级前实测见 [候选回执](docs/relations-candidate.md)。共享 Runtime 和部署说明见 [持久化回执](docs/persisted-web.md)。
 
 ### 嵌入式接入
+
+Windows x64 持久化宿主可在同一 Runtime 中通过 `session.view(web.spec(), uri)` 获取已授权的保存快照，每批 1 至 32 个，调用 `session.facts_batch(&views, &cancel)`。只在整批成功后计入索引进度。草稿不参与批量持久化。WebProvider 查询直接复用这些 Core 事实，无需额外索引。默认内存模式继续按需提取。参见 [批量重开测试](tests/shared_web.rs) 中的 `saved_batch_feeds_provider_after_release_and_reopen`。
 
 分批处理时，使用共享 Runtime 的宿主在批次开始前记录会话 revision。查询结束并放下源码引用后，可调用 `rt.release_saved(&session, revision, &[uri], &cancel)`。成功后才能释放对应的外部源码租约。返回值是移除的 UTF-8 字节数。释放会推进所有会话的 revision，旧快照和游标应丢弃。忙碌、过期、取消或无权时整批拒绝。
 
