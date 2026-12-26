@@ -44,48 +44,32 @@ impl WebAnalysis {
         let parses = Arc::new(AtomicUsize::default());
         let counter = parses.clone();
         let workspace = scope.clone();
-        rt.install(spec.clone(), working_bytes, move |uri, text, c| {
+        rt.install_elastic(spec.clone(), move |uri, text, c, out| {
             if crate::Project::at(url.clone()).relative(uri).is_none() {
                 return Err(Error::Denied);
             }
+            let mut leases = vec![out.scratch(working_bytes)?];
             let mut file = crate::File::default();
-            let view = hosted::parse(uri, text, c, &workspace, Some((&mut file, &counter)))
-                .map_err(|e| match e {
-                    Status::Cancelled => Error::Cancelled,
-                    _ => Error::Invalid,
-                })?;
+            let view = hosted::parse(
+                uri,
+                text,
+                c,
+                &workspace,
+                Some((&mut file, &counter)),
+                &mut |bytes| {
+                    leases.push(out.scratch(bytes)?);
+                    Ok(())
+                },
+            )
+            .map_err(|e| match e {
+                Status::Cancelled => Error::Cancelled,
+                Status::BudgetExceeded => Error::BudgetExceeded,
+                _ => Error::Invalid,
+            })?;
             if c.cancelled() {
                 return Err(Error::Cancelled);
             }
-            // Core owns the borrowed source. Charge allocated row and hint
-            // buffers, then bound the encoded record by the remaining lease.
-            let scratch = 4096usize
-                .saturating_add(
-                    view.rows
-                        .capacity()
-                        .saturating_mul(std::mem::size_of::<hyper_lsp_core::hosted::Declaration>()),
-                )
-                .saturating_add(
-                    view.format
-                        .capacity()
-                        .saturating_mul(std::mem::size_of::<super::format::Hint>()),
-                );
-            let limit = working_bytes
-                .checked_sub(scratch)
-                .ok_or(Error::BudgetExceeded)?;
-            let mut output = BoundedOutput {
-                data: Vec::new(),
-                limit,
-            };
-            serde_json::to_writer(&mut output, &(&file, &view)).map_err(|e| {
-                if e.is_io() {
-                    Error::BudgetExceeded
-                } else {
-                    Error::Invalid
-                }
-            })?;
-            output.data.shrink_to_fit();
-            Ok(output.data)
+            serde_json::to_writer(out, &(&file, &view)).map_err(|_| Error::Invalid)
         })?;
         Ok(Self {
             spec,
@@ -152,7 +136,19 @@ impl Binding {
             .reserve(self.working_bytes)
             .map_err(|_| Status::BudgetExceeded)?;
         let mut file = crate::File::default();
-        let view = hosted::parse(uri, text, c, &h.workspace, Some((&mut file, &self.parses)))?;
+        let mut projected = 0usize;
+        let view = hosted::parse(
+            uri,
+            text,
+            c,
+            &h.workspace,
+            Some((&mut file, &self.parses)),
+            &mut |bytes| {
+                leases.push(h.reserve(bytes)?);
+                projected = projected.saturating_add(bytes);
+                Ok(())
+            },
+        )?;
         if c.cancelled() {
             return Err(Status::Cancelled);
         }
@@ -170,7 +166,14 @@ impl Binding {
                     .capacity()
                     .saturating_mul(std::mem::size_of::<super::format::Hint>()),
             );
-        leases.push(h.reserve(bytes).map_err(|_| Status::BudgetExceeded)?);
+        // Syntax leases already cover the retained projection. Only charge
+        // an excess if its measured buffers need more than that estimate.
+        if bytes > projected {
+            leases.push(
+                h.reserve(bytes - projected)
+                    .map_err(|_| Status::BudgetExceeded)?,
+            );
+        }
         Ok((file, view))
     }
     fn facts(
@@ -242,30 +245,6 @@ impl Binding {
     }
 }
 
-// Do not allocate an unbounded encoded result before checking the lease.
-struct BoundedOutput {
-    data: Vec<u8>,
-    limit: usize,
-}
-impl std::io::Write for BoundedOutput {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        let size = self.data.len().saturating_add(buf.len());
-        if size > self.limit {
-            return Err(std::io::ErrorKind::WriteZero.into());
-        }
-        if size > self.data.capacity() {
-            let target = size.saturating_mul(2).max(256).min(self.limit);
-            self.data
-                .try_reserve_exact(target - self.data.len())
-                .map_err(std::io::Error::other)?;
-        }
-        self.data.extend_from_slice(buf);
-        Ok(buf.len())
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
 struct Count(usize);
 impl std::io::Write for Count {
     fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {

@@ -529,6 +529,7 @@ pub(super) fn parse<'a>(
     c: &'a Cancellation,
     workspace: &str,
     mut shared: Option<(&mut crate::File, &std::sync::atomic::AtomicUsize)>,
+    reserve: &mut dyn FnMut(usize) -> Result<()>,
 ) -> std::result::Result<View<'a>, Status> {
     let mut view = View {
         type_exports: Default::default(),
@@ -609,6 +610,16 @@ pub(super) fn parse<'a>(
             counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
         let tree = parser.parse(body, None).ok_or(Status::Error)?;
+        // The initial workspace covers the parser. Charge projection space
+        // from the actual syntax tree before creating Web rows and hints.
+        let nodes = tree.root_node().descendant_count();
+        let per_node =
+            std::mem::size_of::<super::format::Hint>() + std::mem::size_of::<Declaration>() / 2;
+        reserve(nodes.saturating_mul(per_node)).map_err(|e| match e {
+            Error::Cancelled => Status::Cancelled,
+            Error::BudgetExceeded => Status::BudgetExceeded,
+            _ => Status::Error,
+        })?;
         if let Some((file, _)) = &mut shared {
             file.incomplete |= tree.root_node().has_error();
             crate::scan(file, tree.root_node(), body, base, 0);
@@ -730,7 +741,7 @@ impl WebProvider {
         let mut live = Vec::new();
         let load = |key: &str, source: Arc<str>, leases: &mut Vec<Lease>| match &self.shared {
             Some(b) => b.view(h, &s.session_id, key, c, &source, leases),
-            None => parse(key, &source, c, &s.workspace_id, None),
+            None => parse(key, &source, c, &s.workspace_id, None, &mut |_| Ok(())),
         };
         let mut view = load(uri, snap.text.clone(), &mut live)?;
         let mut others = BTreeMap::new();

@@ -1164,7 +1164,7 @@ fn desktop_large_source_tail_is_visible_across_entry_points() {
 }
 
 #[test]
-fn dense_live_projection_survives_a_small_fact_slot() {
+fn dense_projection_exceeds_the_initial_scratch_without_reparsing() {
     let budget = Arc::new(Budget::new(100_000_000));
     let rt = Runtime::new("W", ROOT, budget.clone()).unwrap();
     let web = WebAnalysis::install(&rt, ROOT, 2_000_000).unwrap();
@@ -1194,7 +1194,96 @@ fn dense_live_projection_survives_a_small_fact_slot() {
             .path,
         "/dense"
     );
-    assert_eq!(budget.in_use(), 0);
+    assert_eq!(web.parses(), 1);
+    assert!(budget.in_use() > 0);
     c.cancel();
     assert_eq!(v.structure(&q, &c).status, Status::Cancelled);
+}
+
+#[cfg(all(windows, feature = "persistent"))]
+#[test]
+fn elastic_dense_batch_restores_every_declaration() {
+    let dir = std::env::temp_dir().join(format!(
+        "elastic-web-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir(&dir).unwrap();
+    let source = (0..3000)
+        .map(|i| format!("export const value{i}=1;\n"))
+        .collect::<String>();
+    let c = Cancellation::default();
+    let budget = Arc::new(Budget::new(100_000_000));
+    for round in 0..3 {
+        let rt = Runtime::open_cached("W", ROOT, budget.clone(), &dir, 64_000_000).unwrap();
+        let web = WebAnalysis::install(&rt, ROOT, 2_000_000).unwrap();
+        let session = rt.session("A").unwrap();
+        let p = web.provider(session.clone()).unwrap();
+        let h = p.attach("W", json!({}), 1_000_000).unwrap();
+        let changed = if round == 2 {
+            source.replace("value2999", "newTail")
+        } else {
+            source.clone()
+        };
+        rt.apply(&[saved(&changed), put("b.js", "fetch('/base')")])
+            .unwrap();
+        let views = ["file:///fixture/b.js", URI].map(|u| session.view(web.spec(), u).unwrap());
+        if round == 0 {
+            let stop = Cancellation::default();
+            stop.cancel();
+            assert!(matches!(
+                session.facts_batch(&views, &stop),
+                Err(Error::Cancelled)
+            ));
+            assert_eq!(web.parses(), 0);
+            let peer = budget.reserve(96_000_000).unwrap();
+            let held = budget.in_use();
+            assert!(matches!(
+                session.facts_batch(&views, &c),
+                Err(Error::BudgetExceeded)
+            ));
+            assert_eq!(rt.cache_stats().unwrap().writes, 0);
+            assert_eq!(budget.in_use(), held);
+            drop(peer);
+        }
+        let initial = web.parses();
+        assert_eq!(session.facts_batch(&views, &c).unwrap().len(), 2);
+        assert_eq!(rt.cache_stats().unwrap().hits, [0, 2, 1][round]);
+        assert_eq!(web.parses() - initial, [2, 0, 1][round]);
+        let g = || h.revision();
+        let api = Hosted::new(&h, "A", &g, Some(&p));
+        let doc = Document {
+            uri: URI.into(),
+            version: h.read("A", URI).unwrap().version,
+        };
+        let mut q = api.query("dense", doc, None, 200);
+        let mut n = 0;
+        loop {
+            let page = api.structure(&q, &c);
+            assert_eq!(page.items.len(), 200);
+            for item in &page.items {
+                let name = if round == 2 && n == 2999 {
+                    "newTail".into()
+                } else {
+                    format!("value{n}")
+                };
+                assert_eq!(item.name, name);
+                assert_eq!(item.selection.start.line, n);
+                n += 1;
+            }
+            let Some(next) = page.next_query(format!("dense-{n}")) else {
+                break;
+            };
+            q = next;
+        }
+        assert_eq!(n, 3000);
+        assert_eq!(web.parses() - initial, [2, 0, 1][round]);
+        rt.release_saved(&session, h.revision(), &[URI, "file:///fixture/b.js"], &c)
+            .unwrap();
+    }
+    assert_eq!(budget.in_use(), 0);
+    std::fs::remove_dir_all(dir).unwrap();
 }

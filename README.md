@@ -44,7 +44,7 @@ cargo test --offline --locked --test process stdio_vue
 
 [RuoYi 四入口复核表和 HTTP 双向夹具](docs/g2/README.md)包含 23 个真实导航位置、2 个未挂载依赖负例及 17 对静态路由。
 
-已固定 [Core editor.v1 read-through](docs/CORE_REVISION) 的 `0c2e919038b9dbe7b289537f44462633cb418255`，default-features=false。H1 仍为草案。跨文件关系与升级前实测见 [候选回执](docs/relations-candidate.md)。共享 Runtime 和部署说明见 [持久化回执](docs/persisted-web.md)。
+已固定 [Core editor.v1 read-through](docs/CORE_REVISION) 的 `ff1690cae0e8c672ab0d1d1867af7501a6a444ce`，default-features=false。H1 仍为草案。跨文件关系与升级前实测见 [候选回执](docs/relations-candidate.md)。共享 Runtime 和部署说明见 [持久化回执](docs/persisted-web.md)。
 
 ### 嵌入式接入
 
@@ -97,4 +97,4 @@ cargo test --workspace --locked --offline
 
 Windows persistent 探针支持 `-Modes manifest-cached`，需将 WEB_PROBE_CACHE 指向工作区外的专用空目录。首轮逐文件未命中包含 SQLite 提交成本，后续进程重开同目录。无持久化的非驻留查询可能重复提取。
 
-清单 HTTP 查询按文件处理，仅收集当前页。即使已满页仍检查后续动态调用与语法缺口。清单模式不会缓存第二份项目，翻页需再次遍历。正文超出 attach 预留时向宿主申请额外租约，不按文件长度倍数跳过模块。共享事实超过单记录额度时，查询只在已授权的当前快照临时重算并按查询释放，不持久化该结果。该路径可能重复解析，批量 facts_batch 仍受 Core 单记录限额约束。显式租约不能代表解析器内部或进程实际峰值。普通导航仍需要项目语义工作集，反向关系仍需保存候选模块，租约不足时尚未实现分批重试。
+清单 HTTP 查询按文件处理，仅收集当前页。即使已满页仍检查后续动态调用与语法缺口。清单模式不会缓存第二份项目，翻页需再次遍历。正文超出 attach 预留时向宿主申请额外租约，不按文件长度倍数跳过模块。WebAnalysis::install 的 working_bytes 预留解析器临时空间，语法树生成后根据节点数另行预留投影空间。完整事实经 install_elastic 流式编码，由 Core 计入共享预算。批量写入仍需容纳批内全部记录，单条记录必须符合共享预算和数据库配额。查询遇到预算不足时仅尝试在已授权快照临时重算，临时结果不持久化，预算仍不足则返回 BudgetExceeded。显式租约不能代表解析器内部或进程实际峰值。普通导航仍需要项目语义工作集，反向关系仍需保存候选模块，租约不足时尚未实现分批重试。
