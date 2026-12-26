@@ -18,6 +18,10 @@ pub(super) struct View<'a> {
     pub(super) calls: Vec<CallSite>,
     pub(super) scripts: Vec<(usize, usize)>,
     pub(super) literals: Vec<(usize, usize)>,
+    trailing_access: Option<usize>,
+    bindings: BTreeMap<usize, (String, bool)>,
+    pub(super) field_types: BTreeMap<usize, String>,
+    accesses: Vec<(usize, usize, String)>,
     pub(super) syntax: Vec<(usize, usize)>,
     pub(super) redundant: Vec<usize>,
     pub(super) assigns: Vec<usize>,
@@ -80,6 +84,23 @@ impl View<'_> {
     ) -> std::result::Result<(), Status> {
         if self.cancel.is_some_and(Cancellation::cancelled) {
             return Err(Status::Cancelled);
+        }
+        if n.kind() == "member_expression"
+            && parent.is_none()
+            && n.parent().is_some_and(|p| {
+                p.kind() == "expression_statement"
+                    && p.parent().is_some_and(|x| x.kind() == "program")
+            })
+            && let Some(obj) = n
+                .child_by_field_name("object")
+                .filter(|o| o.kind() == "identifier")
+            && let Some(prop) = n.child_by_field_name("property")
+        {
+            self.accesses.push((
+                base + prop.start_byte(),
+                base + prop.end_byte(),
+                body[obj.byte_range()].into(),
+            ));
         }
         if n.is_error() || n.is_missing() {
             self.syntax
@@ -287,6 +308,29 @@ impl View<'_> {
             let range = self.span(full, base)?;
             let selection = self.span(id, base)?;
             let index = self.rows.len();
+            if kind == "property"
+                && let Some(ty) = annotation(n, body, "type")
+            {
+                self.field_types.insert(index, ty);
+            }
+            if kind == "variable"
+                && parent.is_none()
+                && n.parent()
+                    .and_then(|p| p.parent())
+                    .is_some_and(|p| p.kind() == "program")
+            {
+                if let Some(ty) = annotation(n, body, "type") {
+                    self.bindings.insert(index, (ty, false));
+                } else if let Some(f) = n
+                    .child_by_field_name("value")
+                    .filter(|v| v.kind() == "call_expression")
+                    .and_then(|v| v.child_by_field_name("function"))
+                    .filter(|v| v.kind() == "identifier")
+                {
+                    self.bindings
+                        .insert(index, (body[f.byte_range()].into(), true));
+                }
+            }
             if full.kind() == "export_statement"
                 && !full.child(1).is_some_and(|x| x.kind() == "default")
             {
@@ -381,6 +425,10 @@ pub(super) fn parse<'a>(
         calls: vec![],
         scripts: vec![],
         literals: vec![],
+        trailing_access: None,
+        bindings: Default::default(),
+        field_types: Default::default(),
+        accesses: vec![],
         syntax: vec![],
         redundant: vec![],
         assigns: vec![],
@@ -421,6 +469,7 @@ pub(super) fn parse<'a>(
     } else {
         return Err(Status::Unsupported);
     }
+    let mut syntax_gap = false;
     for (base, body) in blocks {
         view.scripts.push((base, base + body.len()));
         if c.cancelled() {
@@ -434,8 +483,47 @@ pub(super) fn parse<'a>(
             file.incomplete |= tree.root_node().has_error();
             crate::scan(file, tree.root_node(), body, base, 0);
         }
-        view.gap |= tree.root_node().has_error();
+
+        syntax_gap |= tree.root_node().has_error();
         view.visit(tree.root_node(), body, base, None, &module, 0)?;
+        if tree.root_node().has_error()
+            && !view.gap
+            && let Some(tail) = tree
+                .root_node()
+                .named_children(&mut tree.root_node().walk())
+                .last()
+            && tail.is_error()
+            && body[tail.end_byte()..].trim().is_empty()
+            && let Some(obj) = body[tail.byte_range()].strip_suffix('.')
+            && !obj.is_empty()
+            && obj
+                .chars()
+                .all(|x| x.is_alphanumeric() || matches!(x, '_' | '$'))
+        {
+            let end = base + tail.end_byte();
+            view.accesses.push((end, end, obj.into()));
+            view.trailing_access = Some(end);
+        }
+    }
+    if uri.ends_with(".vue")
+        && text.contains("<script setup")
+        && !text.contains("v-for")
+        && !text.contains("v-slot")
+        && !text.contains("<template #")
+    {
+        crate::scan_template(&text, |base, expr| {
+            let trimmed = expr.trim();
+            if let Some((obj, prop)) = trimmed.split_once('.')
+                && !obj.is_empty()
+                && obj
+                    .chars()
+                    .chain(prop.chars())
+                    .all(|c| c.is_alphanumeric() || matches!(c, '_' | '$'))
+            {
+                let end = base + expr.trim_end().len();
+                view.accesses.push((end - prop.len(), end, obj.into()));
+            }
+        });
     }
     if uri.ends_with(".vue")
         && let Some((file, counter)) = shared
@@ -451,6 +539,10 @@ pub(super) fn parse<'a>(
             }
         });
     }
+    if view.gap || view.syntax.len() != 1 {
+        view.trailing_access = None;
+    }
+    view.gap |= syntax_gap;
     Ok(view)
 }
 impl WebProvider {
@@ -596,7 +688,7 @@ impl WebProvider {
                     }
                 }
                 let required = !queue.is_empty();
-                if !required && matches!(scope, Search::Call { .. }) {
+                if !required && !matches!(scope, Search::Relations) {
                     break;
                 }
                 let Some(key) = queue.pop_front().or_else(|| reverse.next()) else {
@@ -1113,6 +1205,7 @@ mod rows {
 
 pub(super) enum Search {
     Local,
+    Members,
     Relations,
     Call { at: usize, hover: bool },
 }
@@ -1155,4 +1248,67 @@ pub(super) fn callable<'a, 'b>(
     let path = project.relative(&doc.uri)?;
     let (target, _, decl) = resolve_export(project, &modules, available, &path, spec, id, false)?;
     Some((target, decl))
+}
+
+pub(super) fn members<'a, 'b>(
+    at: usize,
+    doc: &'a Document,
+    view: &'a View<'b>,
+    others: &'a BTreeMap<String, (Document, View<'b>)>,
+    project: &crate::Project,
+    available: &std::collections::BTreeSet<String>,
+) -> Option<(&'a View<'b>, &'a Declaration)> {
+    if view.gap && view.trailing_access != Some(at) {
+        return None;
+    }
+    let (_, _, obj) = view
+        .accesses
+        .iter()
+        .find(|(a, b, _)| *a <= at && at <= *b)?;
+    let mut vars = view.rows.iter().enumerate().filter(|(_, d)| d.name == *obj);
+    let (idx, _) = vars.next()?;
+    if vars.next().is_some() || view.imports.imports.contains_key(obj) {
+        return None;
+    }
+    let (binding, factory) = view.bindings.get(&idx)?;
+    let (owner, decl) = if let Some((spec, id)) = view.imports.imports.get(binding) {
+        if (*factory && view.imports.type_imports.contains(binding))
+            || view.rows.iter().any(|r| r.name == *binding)
+        {
+            return None;
+        }
+        let modules = others
+            .iter()
+            .map(|(key, (d, v))| (key.as_str(), (d, v)))
+            .collect();
+        let (_, v, d) = resolve_export(
+            project,
+            &modules,
+            available,
+            &project.relative(&doc.uri)?,
+            spec,
+            id,
+            !factory,
+        )?;
+        (v, d)
+    } else {
+        (view, unique_root(view, binding)?)
+    };
+    let ty = if *factory {
+        if decl.kind != "function" {
+            return None;
+        }
+        unique_root(owner, decl.return_type.as_ref()?)?
+    } else {
+        decl
+    };
+    (ty.kind == "interface").then_some((owner, ty))
+}
+fn unique_root<'a>(view: &'a View, name: &str) -> Option<&'a Declaration> {
+    let mut roots = view
+        .rows
+        .iter()
+        .filter(|r| r.name == name && r.parent_id.is_none());
+    let row = roots.next()?;
+    (roots.next().is_none() && !view.imports.imports.contains_key(name)).then_some(row)
 }
