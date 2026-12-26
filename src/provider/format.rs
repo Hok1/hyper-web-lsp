@@ -243,6 +243,18 @@ pub(super) fn edits(
     if !matches!(newline, "\r\n" | "\n") {
         return Err(Status::Unsupported);
     }
+    // Compare against the original byte offsets. Convert only retained
+    // patches back to UTF-16, not every hint in a large document.
+    let bounds = if let Some(range) = selection {
+        let start = byte_offset(text, range.start).map_err(|_| Status::Error)?;
+        let end = byte_offset(text, range.end).map_err(|_| Status::Error)?;
+        if start == end {
+            return Ok(Vec::new());
+        }
+        Some((start, end))
+    } else {
+        None
+    };
     let mut patches = Vec::new();
     let mut wrapped_until = 0;
     for hint in hints {
@@ -336,13 +348,18 @@ pub(super) fn edits(
                 } else {
                     a - 1
                 };
-                let indent = unit.repeat(d);
-                if let Some(r) = selection
-                    && r.start > position(text, from).map_err(|_| Status::Error)?
-                {
-                    (a, b, indent)
+                // A line selection can own the preceding newline without
+                // owning any of this line, even when its indent is empty.
+                if let Some((start, end)) = bounds {
+                    if start <= from && a <= end && &text[from..a] != newline {
+                        patches.push((from, a, newline.to_owned()));
+                    }
+                    if a >= end || a < start || b > end {
+                        continue;
+                    }
+                    (a, b, unit.repeat(d))
                 } else {
-                    (from, b, format!("{newline}{indent}"))
+                    (from, b, format!("{newline}{}", unit.repeat(d)))
                 }
             }
             Hint::Quote(a, b) => {
@@ -360,11 +377,7 @@ pub(super) fn edits(
         if text[a..b] == value {
             continue;
         }
-        let range = Range {
-            start: position(text, a).map_err(|_| Status::Error)?,
-            end: position(text, b).map_err(|_| Status::Error)?,
-        };
-        if selection.is_none_or(|s| s.start <= range.start && range.end <= s.end) {
+        if bounds.is_none_or(|(start, end)| start <= a && b <= end) {
             if matches!(hint, Hint::FlatList(..)) {
                 wrapped_until = b;
             }
