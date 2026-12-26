@@ -3,6 +3,7 @@ use hyper_lsp_core::{hosted::*, *};
 use std::{collections::BTreeMap, hash::BuildHasher, sync::Arc};
 use tree_sitter::{Node, Parser};
 
+type CallSite = (usize, usize, usize, usize, Vec<usize>);
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct View<'a> {
     type_exports: std::collections::BTreeSet<String>,
@@ -14,10 +15,15 @@ pub(super) struct View<'a> {
     excluded: Vec<usize>,
     overrides: Vec<usize>,
     plain_methods: Vec<usize>,
+    pub(super) calls: Vec<CallSite>,
+    pub(super) scripts: Vec<(usize, usize)>,
+    pub(super) literals: Vec<(usize, usize)>,
+    pub(super) redundant: Vec<usize>,
+    pub(super) assigns: Vec<usize>,
     #[serde(skip)]
     text: Arc<str>,
     #[serde(with = "rows")]
-    rows: Vec<Declaration>,
+    pub(super) rows: Vec<Declaration>,
     gap: bool,
     #[serde(skip)]
     counts: BTreeMap<String, usize>,
@@ -77,6 +83,47 @@ impl View<'_> {
         if depth > 80 {
             self.gap = true;
             return Ok(());
+        }
+        if matches!(
+            n.kind(),
+            "comment" | "string" | "template_string" | "regex" | "jsx_text"
+        ) {
+            self.literals
+                .push((base + n.start_byte(), base + n.end_byte()));
+        }
+        if n.kind() == "call_expression"
+            && parent.is_none()
+            && let Some(f) = n
+                .child_by_field_name("function")
+                .filter(|f| f.kind() == "identifier")
+            && let Some(args) = n.child_by_field_name("arguments")
+        {
+            let commas = args
+                .children(&mut args.walk())
+                .filter(|t| t.kind() == ",")
+                .map(|t| base + t.start_byte())
+                .collect();
+            self.calls.push((
+                base + f.start_byte(),
+                base + f.end_byte(),
+                base + args.start_byte(),
+                base + args.end_byte(),
+                commas,
+            ));
+        }
+        if n.kind() == "empty_statement"
+            && n.parent().is_some_and(|p| p.kind() == "program")
+            && body[..n.start_byte()].ends_with(';')
+        {
+            self.redundant.push(base + n.start_byte());
+        }
+        if n.kind() == "variable_declarator"
+            && !n.has_error()
+            && let Some(op) = n.children(&mut n.walk()).find(|x| x.kind() == "=")
+            && body[..op.start_byte()].ends_with(|c: char| !c.is_whitespace())
+            && body[op.end_byte()..].starts_with(|c: char| !c.is_whitespace())
+        {
+            self.assigns.push(base + op.start_byte());
         }
         // A sibling star cannot prove uniqueness if scan skipped an
         // unsupported namespace, type-only star, or commented star.
@@ -326,6 +373,11 @@ pub(super) fn parse<'a>(
         excluded: vec![],
         overrides: vec![],
         plain_methods: vec![],
+        calls: vec![],
+        scripts: vec![],
+        literals: vec![],
+        redundant: vec![],
+        assigns: vec![],
         text: text.clone(),
         rows: vec![],
         gap: false,
@@ -364,6 +416,7 @@ pub(super) fn parse<'a>(
         return Err(Status::Unsupported);
     }
     for (base, body) in blocks {
+        view.scripts.push((base, base + body.len()));
         if c.cancelled() {
             return Err(Status::Cancelled);
         }

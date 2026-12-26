@@ -402,3 +402,4 @@ mod hosted;
 
 mod shared_web;
 pub use shared_web::WebAnalysis;
+mod editor;

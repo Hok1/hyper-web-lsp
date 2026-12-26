@@ -84,3 +84,9 @@ cargo test --workspace --locked --offline
 在 Windows x64 上先启用 persistent 构建 release，再运行 `pwsh -NoProfile -File scripts/measure.ps1`。脚本在 target 下生成一次性样本，报告写入 target/measurements.json。详见[交接回执](docs/README.md)、[验收要求](docs/acceptance.md)、[第三方依赖](THIRD_PARTY.md)及 [MIT 许可](LICENSE)。
 
 [独立发布、校验和与体积测量](docs/release.md)
+
+### editor.v1 局部脚本能力
+
+使用 Core Editor::new 并传入已 attach 的 WebProvider。宿主按会话维持绑定，编辑前调用 revalidate 和 apply_edits。Web 不写文件。通过 cargo test --locked --offline --test editor 复核。
+
+当前范围包括脚本顶层声明前缀补全、简单直调函数的签名及参数位置、顶层多余分号提示与删除、变量声明等号两侧均无空白时的内置空格规则。选区外不修改，原文坐标按 UTF-16 计算。返回 Partial 标明有限覆盖。尚未覆盖跨模块类型推断、模板内补全、项目诊断和外部格式化配置。
