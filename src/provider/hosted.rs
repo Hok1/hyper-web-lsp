@@ -369,7 +369,7 @@ impl View<'_> {
             let range = self.span(full, body)?;
             let selection = self.span(id, body)?;
             let index = self.rows.len();
-            if kind == "function"
+            if matches!(kind, "function" | "interface")
                 && let Some(params) = callable.child_by_field_name("type_parameters")
             {
                 let names: Option<Vec<_>> = params
@@ -892,6 +892,25 @@ impl WebProvider {
                         continue;
                     }
                     if matches!(scope, Search::Members) {
+                        // Follow only fields selected by a toRefs binding.
+                        if !view.refs.is_empty() {
+                            for (idx, name) in &parsed.field_types {
+                                let field = &parsed.rows[*idx].name;
+                                if view
+                                    .refs
+                                    .iter()
+                                    .any(|r| r.names.iter().any(|(key, _)| key == field))
+                                    && let Some((spec, _)) = parsed.imports.imports.get(name)
+                                {
+                                    queue.extend(project.candidates(
+                                        &key,
+                                        spec,
+                                        true,
+                                        Some(&available),
+                                    ));
+                                }
+                            }
+                        }
                         for row in &parsed.rows {
                             if row.parent_id.is_none()
                                 && row.kind == "function"
@@ -1511,7 +1530,7 @@ fn auto_imports(text: &str) -> Option<BTreeMap<String, String>> {
 
 fn vue_ref_type<'a, 'b>(
     obj: &str,
-    doc: &Document,
+    doc: &'a Document,
     view: &'a View<'b>,
     others: &'a BTreeMap<String, (Document, View<'b>)>,
     project: &crate::Project,
@@ -1565,6 +1584,10 @@ fn vue_ref_type<'a, 'b>(
     if packages.next().is_some() {
         return None;
     }
+    let modules = others
+        .iter()
+        .map(|(key, (d, v))| (key.as_str(), (d, v)))
+        .collect();
     for (alias, expected) in [(make, "reactive"), (&binding.callee, "toRefs")] {
         let (target, decl) = if let Some((spec, name)) = view.imports.imports.get(alias) {
             if spec != "vue" || name != expected {
@@ -1581,10 +1604,6 @@ fn vue_ref_type<'a, 'b>(
             {
                 return None;
             }
-            let modules = others
-                .iter()
-                .map(|(key, (d, v))| (key.as_str(), (d, v)))
-                .collect();
             let (target, _, decl) = resolve_export(
                 project,
                 &modules,
@@ -1610,11 +1629,37 @@ fn vue_ref_type<'a, 'b>(
             return None;
         }
     }
-    let ty = unique_root(view, state)?;
-    if ty.kind != "interface" {
-        return None;
-    }
-    let mut fields = view
+    let interface =
+        |source: &'a Document, owner: &'a View<'b>, name: &str| -> Option<Origin<'a, 'b>> {
+            if owner.namespaces.contains_key(name) {
+                return None;
+            }
+            let origin = if let Some((spec, id)) = owner.imports.imports.get(name) {
+                if owner
+                    .rows
+                    .iter()
+                    .any(|r| r.parent_id.is_none() && r.name == name)
+                {
+                    return None;
+                }
+                resolve_export(
+                    project,
+                    &modules,
+                    available,
+                    &project.relative(&source.uri)?,
+                    spec,
+                    id,
+                    true,
+                )?
+            } else {
+                (source, owner, unique_root(owner, name)?)
+            };
+            let (_, target, decl) = origin;
+            let index = target.rows.iter().position(|r| std::ptr::eq(r, decl))?;
+            (decl.kind == "interface" && !target.generics.contains_key(&index)).then_some(origin)
+        };
+    let (source, owner, ty) = interface(doc, view, state)?;
+    let mut fields = owner
         .rows
         .iter()
         .enumerate()
@@ -1623,34 +1668,8 @@ fn vue_ref_type<'a, 'b>(
     if fields.next().is_some() {
         return None;
     }
-    let name = view.field_types.get(&idx)?;
-    let (owner, result) = if let Some((spec, id)) = view.imports.imports.get(name) {
-        if view.namespaces.contains_key(name)
-            || view
-                .rows
-                .iter()
-                .any(|r| r.parent_id.is_none() && r.name == *name)
-        {
-            return None;
-        }
-        let modules = others
-            .iter()
-            .map(|(key, (d, v))| (key.as_str(), (d, v)))
-            .collect();
-        let (_, owner, result) = resolve_export(
-            project,
-            &modules,
-            available,
-            &project.relative(&doc.uri)?,
-            spec,
-            id,
-            true,
-        )?;
-        (owner, result)
-    } else {
-        (view, unique_root(view, name)?)
-    };
-    (result.kind == "interface").then_some((owner, result))
+    let (_, target, result) = interface(source, owner, owner.field_types.get(&idx)?)?;
+    Some((target, result))
 }
 
 pub(super) fn members<'a, 'b>(
