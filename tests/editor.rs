@@ -147,6 +147,24 @@ fn vue_format_selection_does_not_indent_the_next_line() {
         text.replace("const icon='😀'\r\n", "  const icon = '😀'\n")
     );
     assert!(format(Some(Range { start, end: start })).items.is_empty());
+    // Existing indentation on the next line must not suppress the
+    // selected newline conversion or be rewritten.
+    let indented = text.replace("return icon", "    return icon");
+    let page = run(
+        &indented,
+        Action::Format {
+            selection: Some(Range { start, end }),
+            newline: "\n".into(),
+            style: "default".into(),
+        },
+    );
+    let [Entry::Format { edits, .. }] = &page.items[..] else {
+        panic!("missing selection format")
+    };
+    assert_eq!(
+        apply_edits(&indented, edits).unwrap(),
+        fixed.replace("return icon", "    return icon")
+    );
     let whole = format(None);
     let [Entry::Format { edits, .. }] = &whole.items[..] else {
         panic!("missing full format")
