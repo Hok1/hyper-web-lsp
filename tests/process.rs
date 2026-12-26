@@ -181,3 +181,41 @@ fn index_streams_past_eight_mb() {
         9
     );
 }
+
+#[test]
+fn build_named_view_is_source() {
+    let dir = std::env::temp_dir().join(format!("web-build-view-{}", std::process::id()));
+    let source = dir.join("src/views/tool/build");
+    let output = dir.join("build");
+    for folder in [&source, &output] {
+        std::fs::create_dir_all(folder).unwrap();
+        std::fs::write(
+            folder.join("index.vue"),
+            "<script setup>const msg='hello'</script>",
+        )
+        .unwrap();
+    }
+    let index = cli()
+        .args(["index", "--json", "--root"])
+        .arg(&dir)
+        .output()
+        .unwrap();
+    for folder in [&source, &output] {
+        std::fs::remove_file(folder.join("index.vue")).unwrap();
+    }
+    for folder in [
+        "src/views/tool/build",
+        "src/views/tool",
+        "src/views",
+        "src",
+        "build",
+        "",
+    ] {
+        std::fs::remove_dir(dir.join(folder)).unwrap();
+    }
+    assert!(index.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&index.stdout).unwrap()["files"],
+        1
+    );
+}
