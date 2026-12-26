@@ -18,7 +18,7 @@ impl EditorProvider for WebProvider {
             language: "web".into(),
             major: 1,
             config: "ts-tsx-vue".into(),
-            index_version: 5,
+            index_version: 6,
             operations: vec![
                 Kind::Completion,
                 Kind::SignatureHelp,
@@ -44,14 +44,19 @@ impl EditorProvider for WebProvider {
             })
             .map(|x| x.1)
             .ok_or(Status::Error)?;
+        if q.limit == 0 || q.limit > 200 {
+            return Err(Status::Error);
+        }
+        if let Action::Diagnostics(scope @ (Scope::Project | Scope::Affected(_))) = &q.action {
+            if q.document.is_some() {
+                return Err(Status::Error);
+            }
+            return self.diagnostics(h, q, c, scope);
+        }
         let doc = q.document.as_ref().ok_or(Status::Unsupported)?;
         let uri = &doc.uri;
         let root = self.root.as_ref().ok_or(Status::Error)?;
-        if crate::Project::at(root.clone()).relative(uri).is_none()
-            || uri.contains(['?', '#'])
-            || q.limit == 0
-            || q.limit > 200
-        {
+        if crate::Project::at(root.clone()).relative(uri).is_none() || uri.contains(['?', '#']) {
             return Err(Status::Error);
         }
         let snap = h.read(&q.session_id, uri).map_err(|_| Status::Stale)?;
@@ -243,6 +248,36 @@ impl EditorProvider for WebProvider {
                         break;
                     }
                 }
+                if matches!(q.action, Action::Diagnostics(_)) {
+                    for &(a, b) in &view.syntax {
+                        if c.cancelled() {
+                            return Err(Status::Cancelled);
+                        }
+                        if !emit(Entry::Diagnostic {
+                            id: format!(
+                                "web-syntax-{}",
+                                self.cursor_key
+                                    .hash_one((uri, doc.version, q.revision, a, b))
+                            ),
+                            location: Location {
+                                document: doc.clone(),
+                                range: span(text, a, b)?,
+                            },
+                            severity: Severity::Error,
+                            rule: "web.syntax".into(),
+                            message: if a == b {
+                                "Missing syntax token"
+                            } else {
+                                "Invalid script syntax"
+                            }
+                            .into(),
+                            related: vec![],
+                            fix_ids: vec![],
+                        }) {
+                            break;
+                        }
+                    }
+                }
             }
             Action::Format {
                 selection, style, ..
@@ -280,6 +315,108 @@ impl EditorProvider for WebProvider {
             items,
             next_cursor,
             partial_reason: Some("Local script declarations only".into()),
+        })
+    }
+}
+
+impl WebProvider {
+    fn diagnostics(
+        &self,
+        h: &Handle,
+        q: &Query,
+        c: &Cancellation,
+        scope: &Scope,
+    ) -> Outcome<Batch> {
+        let key = self.cursor_key.hash_one((
+            &q.workspace_id,
+            &q.session_id,
+            q.revision,
+            q.generation,
+            q.limit,
+            format!("{scope:?}"),
+        ));
+        let cursor = |idx: usize, inner: &str| {
+            format!(
+                "{}:{idx}:{inner}",
+                self.cursor_key.hash_one((key, idx, inner))
+            )
+        };
+        let (start, mut inner) = if let Some(raw) = &q.cursor {
+            let (_, tail) = raw.split_once(':').ok_or(Status::Stale)?;
+            let (n, part) = tail.split_once(':').ok_or(Status::Stale)?;
+            let idx = n.parse().map_err(|_| Status::Stale)?;
+            if cursor(idx, part) != *raw {
+                return Err(Status::Stale);
+            }
+            (idx, (!part.is_empty()).then(|| part.to_owned()))
+        } else {
+            (0, None)
+        };
+        let docs = match scope {
+            Scope::Affected(docs) => docs.clone(),
+            Scope::Project => {
+                let (mut uris, _) =
+                    super::inventory(h, &q.session_id, q.revision, c, self.require_manifest)?;
+                uris.sort_unstable();
+                uris.dedup();
+                uris.into_iter()
+                    .filter(|uri| {
+                        matches!(
+                            uri.rsplit('.').next(),
+                            Some("ts" | "tsx" | "js" | "jsx" | "vue")
+                        )
+                    })
+                    .map(|uri| hyper_lsp_core::Document { uri, version: 0 })
+                    .collect()
+            }
+            Scope::File => return Err(Status::Error),
+        };
+        let mut items = vec![];
+        let mut next_cursor = None;
+        for (idx, mut doc) in docs.into_iter().enumerate().skip(start) {
+            if c.cancelled() {
+                return Err(Status::Cancelled);
+            }
+            if matches!(scope, Scope::Project) {
+                doc.version = h
+                    .read(&q.session_id, &doc.uri)
+                    .map_err(|_| Status::Stale)?
+                    .version;
+            }
+            // Keep the file limit stable across continuations; restart a file
+            // on the next page if its first batch cannot fit.
+            let file = Query {
+                action: Action::Diagnostics(Scope::File),
+                document: Some(doc),
+                cursor: inner.take(),
+                workspace_id: q.workspace_id.clone(),
+                session_id: q.session_id.clone(),
+                request_id: q.request_id.clone(),
+                revision: q.revision,
+                generation: q.generation,
+                limit: q.limit,
+            };
+
+            let page = self.query(h, &file, c)?;
+            if items.len() + page.items.len() > q.limit {
+                next_cursor = Some(cursor(idx, ""));
+                break;
+            }
+            items.extend(page.items);
+            if let Some(raw) = page.next_cursor {
+                next_cursor = Some(cursor(idx, &raw));
+                break;
+            }
+        }
+        if h.revision() != q.revision {
+            return Err(Status::Stale);
+        }
+        Ok(Batch {
+            items,
+            next_cursor,
+            partial_reason: Some(
+                "Only supported script rules checked; type coverage incomplete".into(),
+            ),
         })
     }
 }

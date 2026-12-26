@@ -18,6 +18,7 @@ pub(super) struct View<'a> {
     pub(super) calls: Vec<CallSite>,
     pub(super) scripts: Vec<(usize, usize)>,
     pub(super) literals: Vec<(usize, usize)>,
+    pub(super) syntax: Vec<(usize, usize)>,
     pub(super) redundant: Vec<usize>,
     pub(super) assigns: Vec<usize>,
     #[serde(skip)]
@@ -79,6 +80,10 @@ impl View<'_> {
     ) -> std::result::Result<(), Status> {
         if self.cancel.is_some_and(Cancellation::cancelled) {
             return Err(Status::Cancelled);
+        }
+        if n.is_error() || n.is_missing() {
+            self.syntax
+                .push((base + n.start_byte(), base + n.end_byte()));
         }
         if depth > 80 {
             self.gap = true;
@@ -376,6 +381,7 @@ pub(super) fn parse<'a>(
         calls: vec![],
         scripts: vec![],
         literals: vec![],
+        syntax: vec![],
         redundant: vec![],
         assigns: vec![],
         text: text.clone(),
