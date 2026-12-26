@@ -394,11 +394,23 @@ fn argument_diagnostics_require_one_live_import_and_plain_signature() {
     assert_eq!(location.range.start, position(body, a).unwrap());
     assert_eq!(location.range.end, position(body, a + 5).unwrap());
     let old = ticket();
+    // Only the dependency changes. The previously valid second call now
+    // fails while the first must lose its obsolete diagnostic.
+    rt.apply(&[save(
+        "src/api.ts",
+        "export function listUser(name:string,page:string){}",
+    )])
+    .unwrap();
+    let moved = ask();
+    let [Entry::Diagnostic { rule, location, .. }] = &moved.items[..] else {
+        panic!("expected relocated error {:?}", moved.items)
+    };
+    assert_eq!(rule, "web.incompatible-argument");
+    assert_eq!(
+        location.range.start,
+        position(body, body.find("1);").unwrap()).unwrap()
+    );
     for (index, def) in [
-        (
-            barrel,
-            "export function listUser(name:string,page:string){}",
-        ),
         (
             barrel,
             "export function listUser(name:string,page:number):void; export function listUser(name:string,page:any){}",
