@@ -405,13 +405,19 @@ fn vue_member_completion_from_imported_type_or_factory() {
         "const user: User = model",
         "const user = getUser()",
         "const user = dynamic()",
+        "const user = fromApi()",
+        "const user = ambiguous()",
+        "const user = generic()",
     ] {
         let root = "file:///fixture/";
         let uri = "file:///fixture/Profile.vue";
         let text = format!(
-            "<template>😀 {{{{ user.na }}}}</template>\r\n<script setup lang='ts'>\r\nimport {{User,getUser}} from './index';\r\n{binding};\r\nuser.na\r\n</script>"
+            "<template>😀 {{{{ user.na }}}}</template>\r\n<script setup lang='ts'>\r\nimport {{User,getUser,fromApi,ambiguous,generic}} from './index';\r\n{binding};\r\nuser.na\r\n</script>"
         );
-        let files=[("Profile.vue",text.as_str()),("index.ts","export {User,getUser} from './model'"),("model.ts","export interface User { name: string; native: boolean } export function getUser(): User { throw 1 }"),("other.ts","export interface User { nasty: number }")].into_iter().map(|(k,v)|(format!("{root}{k}"),v.into())).collect();
+        let files=[("Profile.vue",text.as_str()),("index.ts","export {User,getUser} from './model';export {load as fromApi,ambiguous,generic} from './api/client'"),
+        ("api/client.ts","import type {Person as ResultRow} from '../types'; import type {User} from '../collision'; export function load(): ResultRow {throw 1} export function ambiguous(): User {throw 1} export function generic<ResultRow>(): ResultRow {throw 1}"),
+        ("types.ts","export {User as Person} from './model'"),
+        ("collision.ts","export * from './model'; export * from './other'"),("model.ts","export interface User { name: string; native: boolean } export function getUser(): User { throw 1 }"),("other.ts","export interface User { nasty: number }")].into_iter().map(|(k,v)|(format!("{root}{k}"),v.into())).collect();
         let p = create_provider(
             Arc::new(MemoryHost::new(root, 4_000_000, 7, files)),
             serde_json::json!({"rootUri":root}),
@@ -435,7 +441,11 @@ fn vue_member_completion_from_imported_type_or_factory() {
                 ),
                 &Cancellation::default(),
             );
-            if binding.contains("dynamic") {
+            if binding.contains("dynamic")
+                || binding.contains("ambiguous")
+                || binding.contains("generic")
+            {
+                assert_eq!(first.status, Status::Partial);
                 assert!(first.items.is_empty());
                 continue;
             }

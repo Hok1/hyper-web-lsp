@@ -721,6 +721,22 @@ impl WebProvider {
                         budget += cost;
                         continue;
                     }
+                    if matches!(scope, Search::Members) {
+                        for row in &parsed.rows {
+                            if row.parent_id.is_none()
+                                && row.kind == "function"
+                                && let Some(name) = &row.return_type
+                                && let Some((spec, _)) = parsed.imports.imports.get(name)
+                            {
+                                queue.extend(project.candidates(
+                                    &key,
+                                    spec,
+                                    true,
+                                    Some(&available),
+                                ));
+                            }
+                        }
+                    }
                     for (_, reference, _) in &parsed.heritage {
                         let spec = if let Some((ns, _)) = reference.split_once('.') {
                             parsed.namespaces.get(ns)
@@ -1264,17 +1280,17 @@ pub(super) fn members<'a, 'b>(
         return None;
     }
     let (binding, factory) = view.bindings.get(&idx)?;
-    let (owner, decl) = if let Some((spec, id)) = view.imports.imports.get(binding) {
+    let modules: Modules = others
+        .iter()
+        .map(|(key, (d, v))| (key.as_str(), (d, v)))
+        .collect();
+    let (source, owner, decl) = if let Some((spec, id)) = view.imports.imports.get(binding) {
         if (*factory && view.imports.type_imports.contains(binding))
             || view.rows.iter().any(|r| r.name == *binding)
         {
             return None;
         }
-        let modules = others
-            .iter()
-            .map(|(key, (d, v))| (key.as_str(), (d, v)))
-            .collect();
-        let (_, v, d) = resolve_export(
+        resolve_export(
             project,
             &modules,
             available,
@@ -1282,18 +1298,48 @@ pub(super) fn members<'a, 'b>(
             spec,
             id,
             !factory,
-        )?;
-        (v, d)
+        )?
     } else {
-        (view, unique_root(view, binding)?)
+        (doc, view, unique_root(view, binding)?)
     };
-    let ty = if *factory {
+    let (owner, ty) = if *factory {
         if decl.kind != "function" {
             return None;
         }
-        unique_root(owner, decl.return_type.as_ref()?)?
+        // The signature starts at the type parameter list when present.
+        // A generic can shadow an imported interface of the same name.
+        if !decl
+            .signature
+            .as_ref()?
+            .strip_prefix(&decl.name)?
+            .starts_with('(')
+        {
+            return None;
+        }
+        let name = decl.return_type.as_ref()?;
+        if let Some((spec, id)) = owner.imports.imports.get(name) {
+            if owner
+                .rows
+                .iter()
+                .any(|r| r.parent_id.is_none() && r.name == *name)
+            {
+                return None;
+            }
+            let (_, v, d) = resolve_export(
+                project,
+                &modules,
+                available,
+                &project.relative(&source.uri)?,
+                spec,
+                id,
+                true,
+            )?;
+            (v, d)
+        } else {
+            (owner, unique_root(owner, name)?)
+        }
     } else {
-        decl
+        (owner, decl)
     };
     (ty.kind == "interface").then_some((owner, ty))
 }
