@@ -11,6 +11,7 @@ pub(super) enum Hint {
     Space(usize, usize),
     Indent(usize, usize, usize),
     Quote(usize, usize),
+    BraceSpace(usize, usize),
 }
 
 fn indent_level(n: Node) -> usize {
@@ -123,11 +124,23 @@ pub(super) fn collect(n: Node, body: &str, base: usize, out: &mut Vec<Hint>) {
             }
         }
     }
+    // A whole-list wrap above owns the interior when printWidth applies.
+    // Only target syntax delimiters, never blocks or literal text.
+    let braces = matches!(
+        n.kind(),
+        "object" | "object_pattern" | "named_imports" | "export_clause"
+    ) && n.start_position().row == n.end_position().row
+        && n.named_child_count() > 0
+        && !n
+            .named_children(&mut n.walk())
+            .any(|child| child.kind() == "comment");
     let mut prev = None;
     for child in n.children(&mut n.walk()) {
         if let Some((kind, end)) = prev {
             let start = child.start_byte();
-            if (matches!(kind, "=" | "=>" | "," | ":")
+            if braces && (kind == "{" || child.kind() == "}") {
+                out.push(Hint::BraceSpace(base + end, base + start));
+            } else if (matches!(kind, "=" | "=>" | "," | ":")
                 || matches!(child.kind(), "=" | "=>" | "statement_block" | "class_body"))
                 && body[end..start].trim_matches([' ', '\t']).is_empty()
             {
@@ -156,6 +169,7 @@ pub(super) struct Rules {
     tab_width: Option<usize>,
     use_tabs: Option<bool>,
     single_quote: Option<bool>,
+    bracket_spacing: Option<bool>,
     end_of_line: Option<String>,
 }
 
@@ -243,11 +257,29 @@ pub(super) fn edits(
                 let imports = text.as_bytes()[a] == b'{';
                 let start = text[..a].rfind('\n').map_or(0, |i| i + 1);
                 let end = text[b..].find(['\r', '\n']).map_or(text.len(), |i| b + i);
-                if text[start..end]
-                    .chars()
-                    .take(width.saturating_add(1))
-                    .count()
-                    <= width
+                let limit = width.saturating_add(1);
+                let columns = if imports && let Some(space) = rules.bracket_spacing {
+                    // Measure the same normalized delimiters and separators
+                    // that would be applied if this import stayed inline.
+                    let mut count = text[start..a + 1]
+                        .chars()
+                        .chain(text[b - 1..end].chars())
+                        .take(limit)
+                        .count()
+                        + 2 * usize::from(space);
+                    let inner = text[a + 1..b - 1].trim_end();
+                    count += usize::from(inner.ends_with(','));
+                    for (idx, part) in inner.trim_end_matches(',').split(',').enumerate() {
+                        if c.cancelled() {
+                            return Err(Status::Cancelled);
+                        }
+                        count += 2 * usize::from(idx > 0) + part.trim().chars().count();
+                    }
+                    count
+                } else {
+                    text[start..end].chars().take(limit).count()
+                };
+                if columns <= width
                     || !imports && !text[b..end].trim().is_empty() && text[b..end].trim() != ";"
                 {
                     continue;
@@ -278,7 +310,16 @@ pub(super) fn edits(
                 value.push_str(&text[b - 1..b]);
                 (a, b, value)
             }
-            Hint::Space(a, _) if a < wrapped_until => continue,
+            Hint::Space(a, _) | Hint::BraceSpace(a, _) if a < wrapped_until => continue,
+            Hint::BraceSpace(a, b) => {
+                let space = match rules.bracket_spacing {
+                    Some(space) => space,
+                    // Preserve the original comma separator rule by default.
+                    None if text[..a].ends_with(',') => true,
+                    None => continue,
+                };
+                (a, b, if space { " ".into() } else { String::new() })
+            }
             Hint::Semi(at) if rules.semi == Some(true) => (at, at, ";".into()),
             Hint::Comma(at) if matches!(rules.trailing_comma.as_deref(), Some("all" | "es5")) => {
                 (at, at, ",".into())

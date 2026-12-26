@@ -521,6 +521,54 @@ fn project_format_preserves_multiline_literals_and_uses_nearest_data_config() {
         .lines()
         .find(|line| line.starts_with("import { changeUserStatus"))
         .unwrap();
+    let compact = r#"{"bracketSpacing":false}"#;
+    let spaced = r#"{"bracketSpacing":true}"#;
+    let source = format!(
+        "<template>😀 {{{{ x }}}}</template>\r\n<script setup lang='ts'>\r\n{line}\r\nconst {{ queryParams, form }} = toRefs(data)\r\nconst opts = {{ params: {{ queryParams }} }}\r\nexport {{ form }}\r\n</script>"
+    );
+    let expected = source
+        .replace("{ ", "{")
+        .replace(" }", "}")
+        .replace("{{x}}", "{{ x }}");
+    for (input, config, want) in [(&source, compact, &expected), (&expected, spaced, &source)] {
+        let page = format(input, config);
+        let [Entry::Format { edits, .. }] = &page.items[..] else {
+            panic!("missing bracket spacing {:?}", page.status)
+        };
+        let output = apply_edits(input, edits).unwrap();
+        assert_eq!(&output, want);
+        assert!(format(&output, config).items.is_empty());
+    }
+    for untouched in [
+        "const literal = '{ x }'; const empty = {}; function run() { return literal }",
+        "const meta = { /* keep */ x };",
+        "const message = `{ x }`;",
+        "const config = {\r\n  x\r\n};",
+    ] {
+        assert!(format(untouched, compact).items.is_empty(), "{untouched}");
+    }
+    let trailing = "const obj = { item,};";
+    for (config, want) in [
+        ("{}", "const obj = { item, };"),
+        (compact, "const obj = {item,};"),
+    ] {
+        let page = format(trailing, config);
+        let [Entry::Format { edits, .. }] = &page.items[..] else {
+            panic!("missing trailing delimiter adjustment")
+        };
+        assert_eq!(apply_edits(trailing, edits).unwrap(), want);
+        assert!(format(want, config).items.is_empty());
+    }
+    let tight = "import {one, two} from 'pkg';";
+    let boundary = r#"{"bracketSpacing":true,"printWidth":29,"endOfLine":"lf"}"#;
+    let page = format(tight, boundary);
+    let [Entry::Format { edits, .. }] = &page.items[..] else {
+        panic!("missing import wrap")
+    };
+    let output = apply_edits(tight, edits).unwrap();
+    assert_eq!(output, "import {\n  one,\n  two\n} from 'pkg';");
+    assert!(format(&output, boundary).items.is_empty());
+    assert!(format(&source, "{}").items.is_empty());
     for list in [
         line,
         "import { useLayout, type ComponentProperties as Props, type LongEventName, useOtherHook } from 'ui';",
