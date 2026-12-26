@@ -18,7 +18,7 @@ impl EditorProvider for WebProvider {
             language: "web".into(),
             major: 1,
             config: "ts-tsx-vue".into(),
-            index_version: 10,
+            index_version: 11,
             operations: vec![
                 Kind::Completion,
                 Kind::SignatureHelp,
@@ -312,6 +312,29 @@ impl EditorProvider for WebProvider {
                     }
                 }
                 if matches!(q.action, Action::Diagnostics(_)) {
+                    for &(a, b, ref message) in &view.mismatches {
+                        if c.cancelled() {
+                            return Err(Status::Cancelled);
+                        }
+                        if !emit(Entry::Diagnostic {
+                            id: format!(
+                                "web-initializer-{}",
+                                self.cursor_key
+                                    .hash_one((uri, doc.version, q.revision, a, b))
+                            ),
+                            location: Location {
+                                document: doc.clone(),
+                                range: span(text, a, b)?,
+                            },
+                            severity: Severity::Error,
+                            rule: "web.incompatible-initializer".into(),
+                            message: message.clone(),
+                            related: vec![],
+                            fix_ids: vec![],
+                        }) {
+                            break;
+                        }
+                    }
                     for &(a, b) in &view.syntax {
                         if c.cancelled() {
                             return Err(Status::Cancelled);
