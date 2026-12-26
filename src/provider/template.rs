@@ -13,6 +13,28 @@ fn ident(c: char) -> bool {
 }
 
 impl<'a> Scope<'a> {
+    // Only the local side of a flat property alias shadows script setup.
+    // Nested patterns, rest, defaults and computed keys remain opaque.
+    fn slot_object(&mut self, fields: &'a str) {
+        let simple = |s: &str| {
+            s.starts_with(|c: char| c.is_alphabetic() || matches!(c, '_' | '$'))
+                && s.chars().all(ident)
+        };
+        let fields = fields.trim();
+        if fields.is_empty() {
+            return;
+        }
+        for field in fields.strip_suffix(',').unwrap_or(fields).split(',') {
+            let (key, local) = field.split_once(':').unwrap_or((field, field));
+            let local = local.trim();
+            if !simple(key.trim()) || !simple(local) || self.locals.contains(&local) {
+                self.opaque = true;
+                return;
+            }
+            self.locals.push(local);
+        }
+    }
+
     fn bind(&mut self, key: &str, value: &'a str) {
         let names = match key {
             "v-pre" => {
@@ -30,6 +52,11 @@ impl<'a> Scope<'a> {
                 names.trim().trim_start_matches('(').trim_end_matches(')')
             }
             _ if key.starts_with('#') || key.starts_with("v-slot") || key == "slot-scope" => {
+                let value = value.trim();
+                if let Some(fields) = value.strip_prefix('{').and_then(|v| v.strip_suffix('}')) {
+                    self.slot_object(fields);
+                    return;
+                }
                 if value.is_empty() {
                     return;
                 }
