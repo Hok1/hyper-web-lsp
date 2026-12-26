@@ -125,6 +125,40 @@ fn vue_safe_edits() {
     assert!(format(0).items.is_empty());
 }
 #[test]
+fn vue_format_selection_does_not_indent_the_next_line() {
+    let text = "<script setup lang='ts'>\r\nfunction listUser() {\r\nconst icon='😀'\r\nreturn icon\r\n}\r\n</script>";
+    let ask = session(text);
+    let start = position(text, text.find("const icon").unwrap()).unwrap();
+    let end = position(text, text.find("return icon").unwrap()).unwrap();
+    let format = |selection| {
+        ask(Action::Format {
+            selection,
+            newline: "\n".into(),
+            style: "default".into(),
+        })
+    };
+    let page = format(Some(Range { start, end }));
+    let [Entry::Format { edits, .. }] = &page.items[..] else {
+        panic!("missing selection format {:?}", page.status)
+    };
+    let fixed = apply_edits(text, edits).unwrap();
+    assert_eq!(
+        fixed,
+        text.replace("const icon='😀'\r\n", "  const icon = '😀'\n")
+    );
+    assert!(format(Some(Range { start, end: start })).items.is_empty());
+    let whole = format(None);
+    let [Entry::Format { edits, .. }] = &whole.items[..] else {
+        panic!("missing full format")
+    };
+    assert!(
+        apply_edits(text, edits)
+            .unwrap()
+            .contains("{\n  const icon = '😀'\n  return icon\n}")
+    );
+}
+
+#[test]
 fn no_script_completion_in_template_or_string() {
     for text in [
         "<template>listU</template>\r\n<script setup>function listUser(){}</script>",
