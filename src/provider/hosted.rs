@@ -19,6 +19,8 @@ pub(super) struct View<'a> {
     pub(super) scripts: Vec<(usize, usize)>,
     pub(super) literals: Vec<(usize, usize)>,
     trailing_access: Option<usize>,
+    #[serde(skip)]
+    auto_vue: BTreeMap<String, String>,
     refs: Vec<RefBinding>,
     #[serde(skip)]
     setup_factories: std::collections::BTreeSet<String>,
@@ -546,6 +548,7 @@ pub(super) fn parse<'a>(
         scripts: vec![],
         literals: vec![],
         trailing_access: None,
+        auto_vue: Default::default(),
         refs: vec![],
         setup_factories: Default::default(),
         bindings: Default::default(),
@@ -733,7 +736,7 @@ impl WebProvider {
             Some(b) => b.view(h, &s.session_id, key, c),
             None => parse(key, source, c, &s.workspace_id, None),
         };
-        let view = load(uri, snap.text.clone())?;
+        let mut view = load(uri, snap.text.clone())?;
         let mut others = BTreeMap::new();
         let mut snapshots = BTreeMap::new();
         let mut available =
@@ -792,6 +795,14 @@ impl WebProvider {
                         .cloned(),
                 );
             }
+            const AUTO: &str = "auto-imports.d.ts";
+            let auto = matches!(scope, Search::Members)
+                && view.scripts.len() == 1
+                && !view.refs.is_empty()
+                && pending.contains_key(AUTO);
+            if auto {
+                queue.push_back(AUTO.into());
+            }
             let mut initial = true;
             loop {
                 if c.cancelled() {
@@ -813,6 +824,9 @@ impl WebProvider {
                             ));
                         }
                         continue;
+                    }
+                    if !view.auto_vue.is_empty() {
+                        queue.extend(project.candidates(&current, "vue", true, Some(&available)));
                     }
                     for spec in view
                         .imports
@@ -863,7 +877,9 @@ impl WebProvider {
                     continue;
                 }
                 budget -= cost;
-                if key == "tsconfig.json" || is_package(&key) {
+                if auto && key == AUTO {
+                    view.auto_vue = auto_imports(&data.text).unwrap_or_default();
+                } else if key == "tsconfig.json" || is_package(&key) {
                     project.put(&key, &data.text)
                 } else {
                     let mut parsed = load(&other, data.text.clone())?;
@@ -1461,6 +1477,35 @@ fn ref_binding(n: Node, id: Node, body: &str) -> Option<RefBinding> {
     })
 }
 
+// Accept only a complete generated module with a single global block.
+// Never mine substrings from comments, arbitrary ambient modules or config JS.
+fn auto_imports(text: &str) -> Option<BTreeMap<String, String>> {
+    static ENTRY: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+        r#"^const\s+([A-Za-z_$][\w$]*)\s*:\s*typeof\s+import\(\s*(?:'vue'|"vue")\s*\)\s*\[\s*(?:'(\w+)'|"(\w+)")\s*\]\s*;?$"#
+    ).unwrap()
+    });
+    let mut lines = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with("//"));
+    if !matches!(lines.next()?, "export {}" | "export {};") || lines.next()? != "declare global {" {
+        return None;
+    }
+    let mut names = BTreeMap::new();
+    while let Some(line) = lines.next() {
+        if line == "}" {
+            return lines.next().is_none().then_some(names);
+        }
+        let caps = ENTRY.captures(line)?;
+        let name = caps.get(2).or_else(|| caps.get(3))?.as_str();
+        if names.insert(caps[1].to_owned(), name.to_owned()).is_some() {
+            return None;
+        }
+    }
+    None
+}
+
 fn vue_ref_type<'a>(
     obj: &str,
     doc: &Document,
@@ -1477,7 +1522,10 @@ fn vue_ref_type<'a>(
     let (binding, (field, _)) = matches.next()?;
     if matches.next().is_some()
         || view.imports.imports.contains_key(obj)
-        || view.rows.iter().any(|r| r.name == obj)
+        || view
+            .rows
+            .iter()
+            .any(|r| r.parent_id.is_none() && r.name == obj)
     {
         return None;
     }
@@ -1515,11 +1563,36 @@ fn vue_ref_type<'a>(
         return None;
     }
     for (alias, expected) in [(make, "reactive"), (&binding.callee, "toRefs")] {
-        let (spec, name) = view.imports.imports.get(alias)?;
-        if spec != "vue" || name != expected {
-            return None;
-        }
-        let (target, decl) = callable(alias, doc, view, others, project, available)?;
+        let (target, decl) = if let Some((spec, name)) = view.imports.imports.get(alias) {
+            if spec != "vue" || name != expected {
+                return None;
+            }
+            callable(alias, doc, view, others, project, available)?
+        } else {
+            if view.auto_vue.get(alias)? != expected
+                || view.namespaces.contains_key(alias)
+                || view
+                    .rows
+                    .iter()
+                    .any(|r| r.parent_id.is_none() && r.name == *alias)
+            {
+                return None;
+            }
+            let modules = others
+                .iter()
+                .map(|(key, (d, v))| (key.as_str(), (d, v)))
+                .collect();
+            let (target, _, decl) = resolve_export(
+                project,
+                &modules,
+                available,
+                &project.relative(&doc.uri)?,
+                "vue",
+                expected,
+                false,
+            )?;
+            (target, decl)
+        };
         let path = project.relative(&target.uri)?;
         if !path.starts_with(&format!("{dir}/"))
             || !path.ends_with(".d.ts")

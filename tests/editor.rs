@@ -934,3 +934,69 @@ fn vue_template_unwraps_only_verified_workspace_refs() {
         }
     }
 }
+
+#[test]
+fn vue_auto_import_proof_is_snapshot_local() {
+    let root = "file:///fixture/";
+    let uri = "file:///fixture/App.vue";
+    let meta = "file:///fixture/auto-imports.d.ts";
+    let rt = shared::Runtime::new("W", root, Arc::new(Budget::new(8_000_000))).unwrap();
+    let web = hyper_web_lsp::WebAnalysis::install(&rt, root, 1_000_000).unwrap();
+    let p = web.provider(rt.session("S").unwrap()).unwrap();
+    let h = p.attach("W", serde_json::json!({}), 1_000_000).unwrap();
+    let g = || h.revision();
+    let e = Editor::new(&h, "S", &g, Some(&p));
+    let src = "<template>😀 {{ q.us }}</template>\r\n<script setup lang='ts'>interface Query {userName:string} interface State {q:Query} const data=make<State>(initial);const {q}=refs(data);</script>";
+    let proof = "export {}\ndeclare global {\nconst make: typeof import('vue')['reactive']\nconst refs: typeof import('vue')['toRefs']\n}";
+    let save = |uri: &str, text: &str| Change::Saved {
+        uri: uri.into(),
+        text: text.into(),
+    };
+    rt.apply(&[save(uri,src),save("file:///fixture/package.json",r#"{"workspaces":["packages/*"]}"#),save("file:///fixture/packages/v/package.json",r#"{"name":"vue","types":"index.d.ts"}"#),save("file:///fixture/packages/v/index.d.ts","export declare function reactive<T>(value:T):T;export declare function toRefs<T>(value:T):ToRefs<T>;")]).unwrap();
+    let ticket = || {
+        e.query(
+            "auto",
+            Some(Document {
+                uri: uri.into(),
+                version: h.read("S", uri).unwrap().version,
+            }),
+            Action::Completion {
+                position: position(src, src.find("q.us").unwrap() + 4).unwrap(),
+                trigger: None,
+            },
+            10,
+        )
+    };
+    let c = Cancellation::default();
+    let ask = || e.run(ticket(), &c);
+    assert!(ask().items.is_empty());
+    rt.apply(&[save(meta, proof)]).unwrap();
+    assert!(matches!(&ask().items[..],[Entry::Completion{label,..}] if label=="userName"));
+    let old = ticket();
+    rt.apply(&[Change::Deleted { uri: meta.into() }]).unwrap();
+    assert_eq!(e.run(old, &c).status, Status::Stale);
+    assert!(ask().items.is_empty());
+    for bad in [
+        proof.replace("'vue'", "'unknown'"),
+        format!("/*{proof}*/"),
+        proof.replace("declare global", "declare namespace Fake"),
+        proof.replace(
+            "const refs",
+            "const refs: typeof import('vue')['reactive'];\nconst refs",
+        ),
+    ] {
+        rt.apply(&[save(meta, &bad)]).unwrap();
+        assert!(ask().items.is_empty());
+    }
+    for local in ["function refs(a:any){return a}", "</script><script setup>"] {
+        rt.apply(&[
+            save(meta, proof),
+            save(
+                uri,
+                &src.replace("interface Query", &format!("{local} interface Query")),
+            ),
+        ])
+        .unwrap();
+        assert!(ask().items.is_empty());
+    }
+}
