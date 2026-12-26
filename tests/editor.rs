@@ -421,6 +421,33 @@ fn argument_diagnostics_require_one_live_import_and_plain_signature() {
         assert_eq!(result.status, Status::Partial);
         assert!(result.items.is_empty(), "{index} {def}: {:?}", result.items);
     }
+    let conflict = body.replace("/*😀*/", "const load=other; /*😀*/");
+    rt.apply(&[
+        save("User.vue", &conflict),
+        save("src/index.ts", barrel),
+        save("src/api.ts", api),
+    ])
+    .unwrap();
+    assert!(ask().items.is_empty());
+    let two = body.replace("load('ok', 'bad')", "load(true, 'bad')");
+    rt.apply(&[save("User.vue", &two)]).unwrap();
+    let mut next = Some(e.query("project", None, Action::Diagnostics(Scope::Project), 1));
+    let mut starts = Vec::new();
+    while let Some(t) = next {
+        let page = e.run(t, &c);
+        assert_eq!(page.status, Status::Partial);
+        let [Entry::Diagnostic { rule, location, .. }] = &page.items[..] else {
+            panic!("unexpected page {:?}", page.items)
+        };
+        assert_eq!(rule, "web.incompatible-argument");
+        starts.push(location.range.start);
+        assert!(starts.len() <= 2);
+        next = page.next;
+    }
+    assert_eq!(
+        starts,
+        ["true", "'bad'"].map(|word| position(&two, two.find(word).unwrap()).unwrap())
+    );
     assert_eq!(e.run(old, &c).status, Status::Stale);
 }
 

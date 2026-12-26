@@ -128,7 +128,7 @@ fn literal_mismatch(n: Node, body: &str, base: usize) -> Option<(usize, usize, M
     ) {
         return None;
     }
-    let actual = primitive(value, body)?;
+    let actual = literal_type(value, body)?;
     if actual == expected || suppressed(body, value.start_byte()) {
         return None;
     }
@@ -146,7 +146,7 @@ fn literal_mismatch(n: Node, body: &str, base: usize) -> Option<(usize, usize, M
     ))
 }
 
-fn primitive(value: Node, body: &str) -> Option<&'static str> {
+fn literal_type(value: Node, body: &str) -> Option<&'static str> {
     Some(match value.kind() {
         "string" | "template_string" => "string",
         "true" | "false" => "boolean",

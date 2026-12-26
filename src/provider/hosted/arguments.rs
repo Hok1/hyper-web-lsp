@@ -29,11 +29,11 @@ impl Calls {
             if matches!(node.kind(), "lexical_declaration" | "variable_declaration") {
                 for var in node.named_children(&mut node.walk()) {
                     if let Some(name) = var.child_by_field_name("name") {
-                        self.0.retain(|alias, _| {
-                            !body[name.byte_range()]
-                                .split(|ch: char| !ch.is_alphanumeric() && ch != '_' && ch != '$')
-                                .any(|w| w == alias)
-                        });
+                        for word in body[name.byte_range()]
+                            .split(|ch: char| !ch.is_alphanumeric() && ch != '_' && ch != '$')
+                        {
+                            self.0.remove(word);
+                        }
                     }
                 }
             }
@@ -55,7 +55,7 @@ impl Calls {
                 Some(Argument {
                     start: base + value.start_byte(),
                     end: base + value.end_byte(),
-                    actual: primitive(value, body)?.into(),
+                    actual: literal_type(value, body)?.into(),
                 })
             })
             .collect();
