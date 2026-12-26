@@ -19,6 +19,9 @@ pub(super) struct View<'a> {
     pub(super) scripts: Vec<(usize, usize)>,
     pub(super) literals: Vec<(usize, usize)>,
     trailing_access: Option<usize>,
+    refs: Vec<RefBinding>,
+    #[serde(skip)]
+    setup_factories: std::collections::BTreeSet<String>,
     bindings: BTreeMap<usize, (String, bool)>,
     // Only unconstrained parameters and explicit, simple reference arguments.
     generics: BTreeMap<usize, Vec<String>>,
@@ -400,6 +403,14 @@ impl View<'_> {
                 self.field_types.insert(index, ty);
             }
             if kind == "variable"
+                && id.kind() == "object_pattern"
+                && base > 0
+                && let Some(binding) = ref_binding(n, id, body)
+                && self.setup_factories.contains(&binding.source)
+            {
+                self.refs.push(binding);
+            }
+            if kind == "variable"
                 && parent.is_none()
                 && n.parent()
                     .and_then(|p| p.parent())
@@ -413,6 +424,16 @@ impl View<'_> {
                     .and_then(|v| v.child_by_field_name("function"))
                     .filter(|v| v.kind() == "identifier")
                 {
+                    if base > 0
+                        && n.parent()
+                            .and_then(|stmt| stmt.child(0))
+                            .is_some_and(|k| k.kind() == "const")
+                        && f.parent()
+                            .and_then(|call| call.child_by_field_name("arguments"))
+                            .is_some_and(|args| args.named_child_count() == 1)
+                    {
+                        self.setup_factories.insert(name.into());
+                    }
                     if let Some(args) = f
                         .parent()
                         .and_then(|call| call.child_by_field_name("type_arguments"))
@@ -525,6 +546,8 @@ pub(super) fn parse<'a>(
         scripts: vec![],
         literals: vec![],
         trailing_access: None,
+        refs: vec![],
+        setup_factories: Default::default(),
         bindings: Default::default(),
         generics: Default::default(),
         field_types: Default::default(),
@@ -1388,6 +1411,146 @@ pub(super) fn callable<'a, 'b>(
     Some((target, decl))
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+struct RefBinding {
+    callee: String,
+    source: String,
+    names: Vec<(String, String)>,
+}
+
+fn ref_binding(n: Node, id: Node, body: &str) -> Option<RefBinding> {
+    let stmt = n.parent()?;
+    if stmt.parent()?.kind() != "program" || stmt.child(0)?.kind() != "const" {
+        return None;
+    }
+    let call = n.child_by_field_name("value")?;
+    let callee = call.child_by_field_name("function")?;
+    let args = call.child_by_field_name("arguments")?;
+    let source = args.named_child(0)?;
+    if call.kind() != "call_expression"
+        || callee.kind() != "identifier"
+        || args.named_child_count() != 1
+        || source.kind() != "identifier"
+        || call.child_by_field_name("type_arguments").is_some()
+    {
+        return None;
+    }
+    let mut names = vec![];
+    for item in id.named_children(&mut id.walk()) {
+        let (key, local) = match item.kind() {
+            "shorthand_property_identifier_pattern" => (item, item),
+            "pair_pattern" => {
+                let k = item.child_by_field_name("key")?;
+                let v = item.child_by_field_name("value")?;
+                if k.kind() != "property_identifier" || v.kind() != "identifier" {
+                    return None;
+                }
+                (k, v)
+            }
+            _ => return None,
+        };
+        names.push((
+            body[key.byte_range()].into(),
+            body[local.byte_range()].into(),
+        ));
+    }
+    Some(RefBinding {
+        callee: body[callee.byte_range()].into(),
+        source: body[source.byte_range()].into(),
+        names,
+    })
+}
+
+fn vue_ref_type<'a>(
+    obj: &str,
+    doc: &Document,
+    view: &'a View,
+    others: &BTreeMap<String, (Document, View)>,
+    project: &crate::Project,
+    available: &std::collections::BTreeSet<String>,
+) -> Option<&'a Declaration> {
+    let mut matches = view
+        .refs
+        .iter()
+        .flat_map(|r| r.names.iter().map(move |pair| (r, pair)))
+        .filter(|(_, (_, local))| local == obj);
+    let (binding, (field, _)) = matches.next()?;
+    if matches.next().is_some()
+        || view.imports.imports.contains_key(obj)
+        || view.rows.iter().any(|r| r.name == obj)
+    {
+        return None;
+    }
+    let data = unique_root(view, &binding.source)?;
+    let idx = view
+        .rows
+        .iter()
+        .position(|r| r.symbol_id == data.symbol_id)?;
+    let (make, true) = view.bindings.get(&idx)? else {
+        return None;
+    };
+    let [state] = view.generics.get(&idx)?.as_slice() else {
+        return None;
+    };
+    // A paths override may point at unrelated helpers even inside a package.
+    if project.config["compilerOptions"]["paths"]
+        .as_object()
+        .is_some_and(|paths| {
+            paths.keys().any(|key| {
+                key == "vue"
+                    || key
+                        .strip_suffix('*')
+                        .is_some_and(|prefix| "vue".starts_with(prefix))
+            })
+        })
+    {
+        return None;
+    }
+    let mut packages = project
+        .packages
+        .iter()
+        .filter(|(dir, p)| project.workspace_dir(dir) && p["name"] == "vue");
+    let (dir, _) = packages.next()?;
+    if packages.next().is_some() {
+        return None;
+    }
+    for (alias, expected) in [(make, "reactive"), (&binding.callee, "toRefs")] {
+        let (spec, name) = view.imports.imports.get(alias)?;
+        if spec != "vue" || name != expected {
+            return None;
+        }
+        let (target, decl) = callable(alias, doc, view, others, project, available)?;
+        let path = project.relative(&target.uri)?;
+        if !path.starts_with(&format!("{dir}/"))
+            || !path.ends_with(".d.ts")
+            || decl.kind != "function"
+            || decl.name != expected
+            || decl
+                .parameter_types
+                .as_ref()
+                .is_none_or(|args| args.len() != 1)
+            || decl.return_type.is_none()
+        {
+            return None;
+        }
+    }
+    let ty = unique_root(view, state)?;
+    if ty.kind != "interface" {
+        return None;
+    }
+    let mut fields = view
+        .rows
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| r.parent_id.as_ref() == Some(&ty.symbol_id) && r.name == *field);
+    let (idx, _) = fields.next()?;
+    if fields.next().is_some() {
+        return None;
+    }
+    let result = unique_root(view, view.field_types.get(&idx)?)?;
+    (result.kind == "interface").then_some(result)
+}
+
 pub(super) fn members<'a, 'b>(
     at: usize,
     doc: &'a Document,
@@ -1403,6 +1566,13 @@ pub(super) fn members<'a, 'b>(
         .accesses
         .iter()
         .find(|(a, b, _)| *a <= at && at <= *b)?;
+    if view.scripts.len() == 1
+        && !view.refs.is_empty()
+        && !view.scripts.iter().any(|&(a, b)| a <= at && at <= b)
+        && let Some(ty) = vue_ref_type(obj, doc, view, others, project, available)
+    {
+        return Some((view, ty));
+    }
     let mut vars = view.rows.iter().enumerate().filter(|(_, d)| d.name == *obj);
     let (idx, _) = vars.next()?;
     if vars.next().is_some() || view.imports.imports.contains_key(obj) {
