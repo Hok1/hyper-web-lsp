@@ -276,3 +276,125 @@ fn imported_call_uses_one_authorized_origin() {
         }
     }
 }
+
+#[test]
+fn project_diagnostics_page_and_repair() {
+    let root = "file:///fixture/";
+    let files = ["a.ts", "b.js", "c.vue"]
+        .into_iter()
+        .map(|name| {
+            let text = if name == "c.vue" {
+                "<script setup>const c=1;;</script>"
+            } else {
+                "const x=1;;"
+            };
+            (format!("{root}{name}"), Arc::from(text))
+        })
+        .collect();
+    let p = create_provider(
+        Arc::new(MemoryHost::new(root, 4_000_000, 7, files)),
+        serde_json::json!({"rootUri":root}),
+    );
+    let h = p.attach("W", serde_json::json!({}), 1_000_000).unwrap();
+    let e = Editor::new(&h, "S", &|| 1, Some(&p));
+    let c = Cancellation::default();
+    let mut next = Some(e.query("all", None, Action::Diagnostics(Scope::Project), 1));
+    let mut seen = vec![];
+    while let Some(ticket) = next {
+        let page = e.run(ticket, &c);
+        assert_eq!(page.status, Status::Partial);
+        let [Entry::Diagnostic { id, location, .. }] = &page.items[..] else {
+            panic!()
+        };
+        seen.push(location.document.uri.clone());
+        let fix = e.run(
+            e.query(
+                "fix",
+                Some(location.document.clone()),
+                Action::CodeActions {
+                    diagnostic_id: id.clone(),
+                    range: location.range,
+                },
+                1,
+            ),
+            &c,
+        );
+        assert!(matches!(&fix.items[..], [Entry::CodeAction { .. }]));
+        next = page.next;
+        assert!(seen.len() <= 3);
+    }
+    assert_eq!(
+        seen,
+        ["a.ts", "b.js", "c.vue"].map(|n| format!("{root}{n}"))
+    );
+    let doc = Document {
+        uri: seen[2].clone(),
+        version: 1,
+    };
+    let affected = e.run(
+        e.query(
+            "changed",
+            None,
+            Action::Diagnostics(Scope::Affected(vec![doc.clone()])),
+            2,
+        ),
+        &c,
+    );
+    assert!(
+        matches!(&affected.items[..],[Entry::Diagnostic{location,..}] if location.document==doc)
+    );
+}
+
+#[test]
+fn syntax_error_in_sfc_keeps_original_position() {
+    let text = "<template>hello</template>\r\n<script setup lang='ts'>\r\n/*😀*/ const broken = ;\r\n</script>";
+    let d = run(text, Action::Diagnostics(Scope::File));
+    assert!(d.items.iter().any(|entry|matches!(entry,Entry::Diagnostic{location,rule,fix_ids,..} if rule=="web.syntax"&&location.range.start.line==2&&location.range.start.character>=7&&fix_ids.is_empty())));
+}
+
+#[test]
+fn old_project_fix_does_not_apply_after_save() {
+    let root = "file:///fixture/";
+    let uri = "file:///fixture/a.ts";
+    let rt = shared::Runtime::new("W", root, Arc::new(Budget::new(8_000_000))).unwrap();
+    let web = hyper_web_lsp::WebAnalysis::install(&rt, root, 2_000_000).unwrap();
+    let save = |text: &str| {
+        rt.apply(&[Change::Saved {
+            uri: uri.into(),
+            text: text.into(),
+        }])
+        .unwrap()
+    };
+    save("const x=1;;");
+    let p = web.provider(rt.session("S").unwrap()).unwrap();
+    let h = p.attach("W", serde_json::json!({}), 1_000_000).unwrap();
+    let epoch = || h.revision();
+    let e = Editor::new(&h, "S", &epoch, Some(&p));
+    let c = Cancellation::default();
+    let page = e.run(
+        e.query("all", None, Action::Diagnostics(Scope::Project), 1),
+        &c,
+    );
+    let [Entry::Diagnostic { id, location, .. }] = &page.items[..] else {
+        panic!()
+    };
+    save("const y=2;;");
+    assert_eq!(e.revalidate(&page, &c), Err(Status::Stale));
+    let fix = e.run(
+        e.query(
+            "fix",
+            Some(Document {
+                uri: uri.into(),
+                version: h.read("S", uri).unwrap().version,
+            }),
+            Action::CodeActions {
+                diagnostic_id: id.clone(),
+                range: location.range,
+            },
+            1,
+        ),
+        &c,
+    );
+    assert!(fix.items.is_empty());
+    assert_eq!(web.parses(), 2);
+}
