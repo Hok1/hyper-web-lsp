@@ -1,0 +1,203 @@
+use hyper_lsp_core::{editor::*, *};
+use hyper_web_lsp::create_provider;
+use std::sync::Arc;
+fn session(text: &str) -> impl Fn(Action) -> editor::Page {
+    let root = "file:///fixture/";
+    let uri = "file:///fixture/Test.vue";
+    let host = MemoryHost::new(root, 4_000_000, 7, [(uri.into(), text.into())].into());
+    let p = create_provider(Arc::new(host), serde_json::json!({"rootUri":root}));
+    let h = p.attach("W", serde_json::json!({}), 1_000_000).unwrap();
+    move |action| {
+        let e = Editor::new(&h, "S", &|| 1, Some(&p));
+        let q = e.query(
+            "q",
+            Some(Document {
+                uri: uri.into(),
+                version: 1,
+            }),
+            action,
+            20,
+        );
+        e.run(q, &Cancellation::default())
+    }
+}
+fn run(text: &str, action: Action) -> editor::Page {
+    session(text)(action)
+}
+const SRC: &str = "<script setup lang='ts'>\r\nfunction listUser(query: string): void {}\r\n/*😀*/ listUser('x')\r\n</script>";
+#[test]
+fn vue_completion() {
+    let page = run(
+        SRC,
+        Action::Completion {
+            position: Position {
+                line: 2,
+                character: 11,
+            },
+            trigger: None,
+        },
+    );
+    assert!(
+        matches!(&page.items[..],[Entry::Completion{label,replace,..}] if label=="listUser" && replace.expected=="listUser" && replace.range.start.character==7)
+    );
+}
+#[test]
+fn vue_call_info() {
+    let page = run(
+        SRC,
+        Action::Hover(Position {
+            line: 2,
+            character: 10,
+        }),
+    );
+    assert!(
+        matches!(&page.items[..],[Entry::Hover{signature,source,..}] if signature=="listUser(query: string): void"&&source.range.start.line==1)
+    );
+    let page = run(
+        SRC,
+        Action::SignatureHelp(Position {
+            line: 2,
+            character: 16,
+        }),
+    );
+    assert!(matches!(
+        &page.items[..],
+        [Entry::SignatureHelp {
+            active_parameter: Some(0),
+            ..
+        }]
+    ));
+    assert!(
+        run(
+            &SRC.replace("listUser('x')", "obj.listUser('x')"),
+            Action::Hover(Position {
+                line: 2,
+                character: 14
+            })
+        )
+        .items
+        .is_empty()
+    );
+}
+#[test]
+fn vue_safe_edits() {
+    let text = "<template>;;</template>\r\n<script setup>\r\nconst x=';;';;\r\n</script>";
+    let query = session(text);
+    let d = query(Action::Diagnostics(Scope::File));
+    let [Entry::Diagnostic { id, location, .. }] = &d.items[..] else {
+        panic!("expected one redundant semicolon")
+    };
+    let fixes = query(Action::CodeActions {
+        diagnostic_id: id.clone(),
+        range: location.range,
+    });
+    let [Entry::CodeAction { edits, .. }] = &fixes.items[..] else {
+        panic!()
+    };
+    assert_eq!(
+        apply_edits(text, edits).unwrap(),
+        text.replace(";;\r\n", ";\r\n")
+    );
+    let format = |line| {
+        run(
+            text,
+            Action::Format {
+                selection: Some(Range {
+                    start: Position { line, character: 0 },
+                    end: Position {
+                        line,
+                        character: 13,
+                    },
+                }),
+                newline: "\r\n".into(),
+                style: String::new(),
+            },
+        )
+    };
+    let page = format(2);
+    let [Entry::Format { edits, .. }] = &page.items[..] else {
+        panic!()
+    };
+    assert_eq!(
+        apply_edits(text, edits).unwrap(),
+        text.replace("x=", "x = ")
+    );
+    assert!(format(0).items.is_empty());
+}
+#[test]
+fn no_script_completion_in_template_or_string() {
+    for text in [
+        "<template>listU</template>\r\n<script setup>function listUser(){}</script>",
+        "<script setup>'listU';function listUser(){}</script>",
+    ] {
+        let at = position(text, text.find("listU").unwrap() + 5).unwrap();
+        assert!(
+            run(
+                text,
+                Action::Completion {
+                    position: at,
+                    trigger: None
+                }
+            )
+            .items
+            .is_empty()
+        );
+    }
+}
+
+#[test]
+fn ruoyi_shared_completion_revalidates_after_save() {
+    use hyper_lsp_core::shared::Runtime;
+    use hyper_web_lsp::WebAnalysis;
+    let root = "file:///fixture/";
+    let uri = "file:///fixture/user.js";
+    let text = include_str!("fixtures/ruoyi/src/api/system/user.js");
+    let budget = Arc::new(Budget::new(8_000_000));
+    let rt = Runtime::new("W", root, budget.clone()).unwrap();
+    let web = WebAnalysis::install(&rt, root, 2_000_000).unwrap();
+    let save = |text: &str| {
+        rt.apply(&[Change::Saved {
+            uri: uri.into(),
+            text: text.into(),
+        }])
+        .unwrap()
+    };
+    save(text);
+    let p = web.provider(rt.session("S").unwrap()).unwrap();
+    let h = p.attach("W", serde_json::json!({}), 1_000_000).unwrap();
+    let generation = || h.revision();
+    let e = Editor::new(&h, "S", &generation, Some(&p));
+    let ticket = || {
+        e.query(
+            "prefix",
+            Some(Document {
+                uri: uri.into(),
+                version: h.read("S", uri).unwrap().version,
+            }),
+            Action::Completion {
+                position: Position {
+                    line: 4,
+                    character: 21,
+                },
+                trigger: None,
+            },
+            20,
+        )
+    };
+    let c = Cancellation::default();
+    let page = e.run(ticket(), &c);
+    assert_eq!(page.status, Status::Partial);
+    assert!(page.items.iter().any(|x|matches!(x,Entry::Completion{label,replace,..} if label=="listUser"&&replace.range.start.character==16&&replace.range.end.character==24)));
+    let old = ticket();
+    save(&text.replace("listUser", "loadUser"));
+    assert_eq!(e.run(old, &c).status, Status::Stale);
+    assert!(
+        e.run(ticket(), &c)
+            .items
+            .iter()
+            .any(|x| matches!(x,Entry::Completion{label,..} if label=="loadUser"))
+    );
+    assert_eq!(web.parses(), 2);
+    c.cancel();
+    assert_eq!(e.run(ticket(), &c).status, Status::Cancelled);
+}
