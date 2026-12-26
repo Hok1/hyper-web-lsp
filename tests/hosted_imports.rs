@@ -436,3 +436,21 @@ fn renamed_required_parameters_keep_the_override() {
         assert_eq!(links(&view, "base.ts").len(), expected, "{param}");
     }
 }
+
+#[test]
+fn reverse_relation_after_unrelated_modules() {
+    let names: Vec<_> = (0..160).map(|i| format!("m{i}.ts")).collect();
+    let mut files = vec![
+        ("a.ts", "export interface Api {}"),
+        (
+            "z.ts",
+            "import {Api} from './a'; class Impl implements Api {}",
+        ),
+    ];
+    files.extend(names.iter().map(|s| (s.as_str(), "const local = 42;")));
+    let (p, h) = setup(&files);
+    let view = Hosted::new(&h, "S", &|| 1, Some(&p));
+    let found = links(&view, "a.ts");
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].target.document, doc("z.ts"));
+}

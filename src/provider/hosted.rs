@@ -472,7 +472,7 @@ impl WebProvider {
             files.sort();
             files.dedup();
             let mut pending = BTreeMap::new();
-            let mut reads = 0;
+
             for other in files {
                 if c.cancelled() {
                     return Err(Status::Cancelled);
@@ -502,7 +502,7 @@ impl WebProvider {
             // Prioritize forward bindings, then spend remaining reads on reverse discovery.
             let mut queue = std::collections::VecDeque::from(["tsconfig.json".to_owned()]);
             let mut initial = true;
-            while reads < 128 && budget >= 4096 {
+            loop {
                 if c.cancelled() {
                     return Err(Status::Cancelled);
                 }
@@ -525,7 +525,7 @@ impl WebProvider {
                 let Some(other) = pending.remove(&key) else {
                     continue;
                 };
-                reads += 1;
+
                 let Ok(data) = h.read(&s.session_id, &other) else {
                     continue;
                 };
@@ -533,14 +533,33 @@ impl WebProvider {
                     return Err(Status::Stale);
                 }
                 let cost = data.text.len().saturating_mul(16).saturating_add(4096);
-                if cost > budget {
-                    continue;
+                if cost > cap {
+                    return Err(Status::BudgetExceeded);
                 }
-                budget -= cost;
                 if key == "tsconfig.json" {
                     project.put(&key, &data.text)
                 } else {
-                    let parsed = load(&other, data.text.clone())?;
+                    let mut parsed = load(&other, data.text.clone())?;
+                    // A module without heritage or exports contributes no edges.
+                    // Keep proof of absence for export-star siblings, not its AST rows.
+                    parsed.text = Arc::default();
+                    parsed.counts.clear();
+                    let empty = parsed.heritage.is_empty()
+                        && parsed.exported.is_empty()
+                        && parsed.imports.exports.is_empty()
+                        && parsed.imports.stars.is_empty();
+                    if empty {
+                        parsed.rows = Vec::new();
+                        parsed.imports = crate::File::default();
+                        parsed.aliases.clear();
+                        parsed.namespaces.clear();
+                        parsed.overrides = Vec::new();
+                        parsed.plain_methods = Vec::new();
+                        parsed.excluded = Vec::new();
+                    }
+                    budget = budget
+                        .checked_sub(if empty { 1024 } else { cost })
+                        .ok_or(Status::BudgetExceeded)?;
                     for spec in parsed
                         .imports
                         .exports
@@ -579,7 +598,7 @@ impl WebProvider {
                             uri: other,
                             version: data.version,
                         },
-                        data.text,
+                        self.cursor_key.hash_one(&data.text),
                     ),
                 );
             }
@@ -609,7 +628,10 @@ impl WebProvider {
                 return Err(Status::Cancelled);
             }
             let now = h.read(&s.session_id, &d.uri).map_err(|_| Status::Stale)?;
-            if now.version != d.version || now.text != *t || now.revision != s.revision {
+            if now.version != d.version
+                || self.cursor_key.hash_one(&now.text) != *t
+                || now.revision != s.revision
+            {
                 return Err(Status::Stale);
             }
         }
