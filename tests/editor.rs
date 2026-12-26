@@ -398,3 +398,72 @@ fn old_project_fix_does_not_apply_after_save() {
     assert!(fix.items.is_empty());
     assert_eq!(web.parses(), 2);
 }
+
+#[test]
+fn vue_member_completion_from_imported_type_or_factory() {
+    for binding in [
+        "const user: User = model",
+        "const user = getUser()",
+        "const user = dynamic()",
+    ] {
+        let root = "file:///fixture/";
+        let uri = "file:///fixture/Profile.vue";
+        let text = format!(
+            "<template>😀 {{{{ user.na }}}}</template>\r\n<script setup lang='ts'>\r\nimport {{User,getUser}} from './index';\r\n{binding};\r\nuser.na\r\n</script>"
+        );
+        let files=[("Profile.vue",text.as_str()),("index.ts","export {User,getUser} from './model'"),("model.ts","export interface User { name: string; native: boolean } export function getUser(): User { throw 1 }"),("other.ts","export interface User { nasty: number }")].into_iter().map(|(k,v)|(format!("{root}{k}"),v.into())).collect();
+        let p = create_provider(
+            Arc::new(MemoryHost::new(root, 4_000_000, 7, files)),
+            serde_json::json!({"rootUri":root}),
+        );
+        let h = p.attach("W", serde_json::json!({}), 1_000_000).unwrap();
+        let e = Editor::new(&h, "S", &|| 1, Some(&p));
+        for (offset, _) in text.match_indices("user.na") {
+            let at = position(&text, offset + 7).unwrap();
+            let first = e.run(
+                e.query(
+                    "mem",
+                    Some(Document {
+                        uri: uri.into(),
+                        version: 1,
+                    }),
+                    Action::Completion {
+                        position: at,
+                        trigger: None,
+                    },
+                    1,
+                ),
+                &Cancellation::default(),
+            );
+            if binding.contains("dynamic") {
+                assert!(first.items.is_empty());
+                continue;
+            }
+            assert!(
+                matches!(&first.items[..],[Entry::Completion{label,type_name:Some(t),replace,..}] if label=="name"&&t=="string"&&replace.expected=="na"&&replace.range.end==at),
+                "{binding}"
+            );
+            let second = e.run(first.next.unwrap(), &Cancellation::default());
+            assert!(matches!(&second.items[..],[Entry::Completion{label,..}] if label=="native"));
+            assert!(second.next.is_none());
+        }
+    }
+}
+
+#[test]
+fn member_trigger_after_dot() {
+    let text = "<script setup lang='ts'>\r\ninterface User { name:string }\r\nconst user:User=model;\r\nuser.\r\n</script>";
+    let page = run(
+        text,
+        Action::Completion {
+            position: Position {
+                line: 3,
+                character: 5,
+            },
+            trigger: Some('.'),
+        },
+    );
+    assert!(
+        matches!(&page.items[..],[Entry::Completion{label,replace,..}] if label=="name"&&replace.expected.is_empty())
+    );
+}

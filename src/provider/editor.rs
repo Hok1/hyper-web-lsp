@@ -18,7 +18,7 @@ impl EditorProvider for WebProvider {
             language: "web".into(),
             major: 1,
             config: "ts-tsx-vue".into(),
-            index_version: 6,
+            index_version: 7,
             operations: vec![
                 Kind::Completion,
                 Kind::SignatureHelp,
@@ -126,15 +126,6 @@ impl EditorProvider for WebProvider {
                 partial_reason: page.partial_reason,
             });
         }
-        let bytes = text.len().saturating_mul(16).saturating_add(4096);
-        if bytes > cap {
-            return Err(Status::BudgetExceeded);
-        }
-        let _lease = h.reserve(bytes).map_err(|_| Status::BudgetExceeded)?;
-        let view = match &self.shared {
-            Some(b) => b.view(uri, c)?,
-            None => hosted::parse(uri, snap.text.clone(), c, &q.workspace_id, None)?,
-        };
         let token = self.cursor_key.hash_one((
             &q.session_id,
             q.generation,
@@ -166,6 +157,78 @@ impl EditorProvider for WebProvider {
             }
             count += 1;
             true
+        };
+        if let Action::Completion { position: p, .. } = &q.action {
+            let at = byte_offset(text, *p).map_err(|_| Status::Error)?;
+            let a = text[..at].trim_end_matches(ident).len();
+            let b = text.len() - text[at..].trim_start_matches(ident).len();
+            if text[..a].ends_with('.') {
+                let range = span(text, a, b)?;
+                let generation = || q.generation;
+                let hosted =
+                    hyper_lsp_core::hosted::Hosted::new(h, &q.session_id, &generation, Some(self));
+                let ticket = hosted.query(&q.request_id, doc.clone(), None, 1);
+                if ticket.scope().revision != q.revision {
+                    return Err(Status::Stale);
+                }
+                self.window(
+                    h,
+                    &ticket,
+                    c,
+                    hosted::Search::Members,
+                    |view, others, project, available| {
+                        if let Some((owner, ty)) =
+                            hosted::members(at, doc, &view, others, project, available)
+                        {
+                            for (i, row) in owner.rows.iter().enumerate() {
+                                if c.cancelled() {
+                                    break;
+                                }
+                                if row.parent_id.as_ref() == Some(&ty.symbol_id)
+                                    && matches!(row.kind.as_str(), "property" | "method")
+                                    && row.name.starts_with(&text[a..at])
+                                    && row.name.chars().all(ident)
+                                    && !emit(Entry::Completion {
+                                        id: row.symbol_id.clone(),
+                                        label: row.name.clone(),
+                                        qualified_name: format!("{}.{}", ty.name, row.name),
+                                        kind: row.kind.clone(),
+                                        type_name: owner
+                                            .field_types
+                                            .get(&i)
+                                            .or(row.return_type.as_ref())
+                                            .cloned(),
+                                        sort_key: row.name.clone(),
+                                        replace: Edit {
+                                            range,
+                                            expected: text[a..b].into(),
+                                            insert: row.name.clone(),
+                                        },
+                                        imports: vec![],
+                                    })
+                                {
+                                    break;
+                                }
+                            }
+                        }
+                        (Vec::<()>::new(), None)
+                    },
+                )?;
+                return Ok(Batch {
+                    items,
+                    next_cursor,
+                    partial_reason: Some("Explicit interface members only".into()),
+                });
+            }
+        }
+        let bytes = text.len().saturating_mul(16).saturating_add(4096);
+        if bytes > cap {
+            return Err(Status::BudgetExceeded);
+        }
+        let _lease = h.reserve(bytes).map_err(|_| Status::BudgetExceeded)?;
+        let view = match &self.shared {
+            Some(b) => b.view(uri, c)?,
+            None => hosted::parse(uri, snap.text.clone(), c, &q.workspace_id, None)?,
         };
         match &q.action {
             Action::Completion { position: p, .. } => {
