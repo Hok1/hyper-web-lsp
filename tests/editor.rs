@@ -850,3 +850,87 @@ fn vue_primitive_type_errors_are_anchored_to_initializers() {
         assert!(run(js, Action::Diagnostics(Scope::File)).items.is_empty());
     }
 }
+
+#[test]
+fn vue_template_unwraps_only_verified_workspace_refs() {
+    let root = "file:///fixture/";
+    let uri = "file:///fixture/App.vue";
+    for (imports, pattern, package, expected) in [
+        (
+            "import {reactive as make,toRefs as refs} from 'vue';",
+            "queryParams:q",
+            true,
+            true,
+        ),
+        (
+            "import {reactive as make,toRefs as refs} from 'vue';",
+            "queryParams:q",
+            false,
+            false,
+        ),
+        (
+            "import {reactive as make,toRefs as refs} from 'vue';",
+            "queryParams:q = fallback",
+            true,
+            false,
+        ),
+        (
+            "import {reactive as make,toRefs as refs} from 'vue';function refs(x:any){return x}",
+            "queryParams:q",
+            true,
+            false,
+        ),
+        (
+            "import type {reactive as make,toRefs as refs} from 'vue';",
+            "queryParams:q",
+            true,
+            false,
+        ),
+        (
+            "import {reactive as make,toRefs as refs} from 'vue';</script><script setup lang='ts'>",
+            "queryParams:q",
+            true,
+            false,
+        ),
+        ("", "queryParams:q", true, false),
+    ] {
+        let text = format!(
+            "<template>😀 <input v-model=\"q.us\"/></template>\r\n<script setup lang='ts'>{imports} interface UserQuery {{userName:string}} interface State {{queryParams:UserQuery}} const data=make<State>(initial);const {{{pattern}}}=refs(data);q.us</script>"
+        );
+        let files=[("App.vue",text.as_str()),("package.json",r#"{"workspaces":["packages/*"]}"#),
+        ("packages/v/package.json",if package{r#"{"name":"vue","types":"./index.d.ts"}"#}else{"{}"}),
+        ("packages/v/index.d.ts","export declare function reactive<T>(value:T):T;export declare function toRefs<T>(value:T):ToRefs<T>;")].into_iter().map(|(k,v)|(format!("{root}{k}"),v.into())).collect();
+        let p = create_provider(
+            Arc::new(MemoryHost::new(root, 4_000_000, 7, files)),
+            serde_json::json!({"rootUri":root}),
+        );
+        let h = p.attach("W", serde_json::json!({}), 1_000_000).unwrap();
+        let e = Editor::new(&h, "S", &|| 1, Some(&p));
+        for (offset, _) in text.match_indices("q.us") {
+            let at = position(&text, offset + 4).unwrap();
+            let page = e.run(
+                e.query(
+                    "refs",
+                    Some(Document {
+                        uri: uri.into(),
+                        version: 1,
+                    }),
+                    Action::Completion {
+                        position: at,
+                        trigger: None,
+                    },
+                    10,
+                ),
+                &Cancellation::default(),
+            );
+            assert_eq!(page.status, Status::Partial);
+            if expected && at.line == 0 {
+                assert!(
+                    matches!(&page.items[..],[Entry::Completion{label,replace,..}] if label=="userName"&&replace.range.end==at)
+                );
+            } else {
+                assert!(page.items.is_empty());
+            }
+        }
+    }
+}
