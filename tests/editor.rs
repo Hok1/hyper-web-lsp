@@ -481,10 +481,15 @@ fn member_trigger_after_dot() {
 #[test]
 fn project_format_preserves_multiline_literals_and_uses_nearest_data_config() {
     let root = "file:///fixture/";
-    let uri = "file:///fixture/src/test.ts";
     let format = |text: &str, config: &str| {
+        let path = if text.starts_with("<template>") {
+            "src/test.vue"
+        } else {
+            "src/test.ts"
+        };
+        let uri = format!("{root}{path}");
         let files = [
-            ("src/test.ts", text),
+            (path, text),
             (".prettierrc.json", r#"{"tabWidth":2}"#),
             ("src/.prettierrc", config),
         ]
@@ -500,10 +505,7 @@ fn project_format_preserves_multiline_literals_and_uses_nearest_data_config() {
         e.run(
             e.query(
                 "fmt",
-                Some(Document {
-                    uri: uri.into(),
-                    version: 1,
-                }),
+                Some(Document { uri, version: 1 }),
                 Action::Format {
                     selection: None,
                     newline: "\r\n".into(),
@@ -514,6 +516,35 @@ fn project_format_preserves_multiline_literals_and_uses_nearest_data_config() {
             &Cancellation::default(),
         )
     };
+    let cfg = r#"{"printWidth":80,"trailingComma":"all","endOfLine":"lf"}"#;
+    let line = include_str!("fixtures/ruoyi/src/views/system/user/index.vue")
+        .lines()
+        .find(|line| line.starts_with("import { changeUserStatus"))
+        .unwrap();
+    for list in [
+        line,
+        "import { useLayout, type ComponentProperties as Props, type LongEventName, useOtherHook } from 'ui';",
+    ] {
+        let src =
+            format!("<template>😀</template>\r\n<script setup lang='ts'>\r\n{list}\r\n</script>");
+        let result = format(&src, cfg);
+        let [Entry::Format { edits, .. }] = &result.items[..] else {
+            panic!("missing import wrap {list} {:?}", result.status)
+        };
+        let fixed = apply_edits(&src, edits).unwrap();
+        let (head, tail) = list.split_once("{ ").unwrap();
+        let (names, end) = tail.split_once(" }").unwrap();
+        let expected = format!("{head}{{\n  {},\n}}{end}", names.replace(", ", ",\n  "));
+        assert!(fixed.contains(&expected), "{fixed}");
+        assert!(format(&fixed, cfg).items.is_empty());
+    }
+    for list in [
+        "import { Short, Names } from 'ui';",
+        "import { type First, /* keep */ SecondVeryLongComponentName, ThirdName } from 'ui';",
+        "import { 'quoted,name' as LongName, YetAnotherLongComponentName, Other } from 'ui';",
+    ] {
+        assert!(format(list, cfg).items.is_empty());
+    }
     let wide = "const output = resolveUser(firstName, lastName, emailAddress);";
     let narrow = r#"{"printWidth":40,"tabWidth":2,"endOfLine":"lf","trailingComma":"all"}"#;
     let page = format(wide, narrow);

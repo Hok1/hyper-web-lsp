@@ -3,7 +3,7 @@ use tree_sitter::Node;
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(super) enum Hint {
-    Arguments(usize, usize, usize),
+    FlatList(usize, usize, usize),
     Semi(usize),
     Arrow(usize, usize),
     Comma(usize),
@@ -62,7 +62,23 @@ pub(super) fn collect(n: Node, body: &str, base: usize, out: &mut Vec<Hint>) {
             )
         })
     {
-        out.push(Hint::Arguments(base + a, base + b, indent_level(n)));
+        out.push(Hint::FlatList(base + a, base + b, indent_level(n)));
+    }
+    // Commas are separators only for plain specifiers. Skip comments,
+    // quoted exports and escapes, which may contain punctuation themselves.
+    if n.kind() == "named_imports"
+        && n.named_child_count() > 1
+        && n.parent().and_then(|p| p.parent()).is_some_and(|stmt| {
+            stmt.kind() == "import_statement"
+                && stmt.start_position().row == stmt.end_position().row
+        })
+        && body[a..b].chars().all(|ch| {
+            ch.is_alphanumeric() || matches!(ch, '_' | '$' | '{' | '}' | ',' | ' ' | '\t')
+        })
+        && n.named_children(&mut n.walk())
+            .all(|child| child.kind() == "import_specifier")
+    {
+        out.push(Hint::FlatList(base + a, base + b, indent_level(n)));
     }
     if n.kind() == "arrow_function"
         && let Some(param) = n
@@ -220,10 +236,11 @@ pub(super) fn edits(
             return Err(Status::Cancelled);
         }
         let (a, b, value) = match *hint {
-            Hint::Arguments(a, b, depth) => {
+            Hint::FlatList(a, b, depth) => {
                 let Some(width) = rules.print_width else {
                     continue;
                 };
+                let imports = text.as_bytes()[a] == b'{';
                 let start = text[..a].rfind('\n').map_or(0, |i| i + 1);
                 let end = text[b..].find(['\r', '\n']).map_or(text.len(), |i| b + i);
                 if text[start..end]
@@ -231,15 +248,16 @@ pub(super) fn edits(
                     .take(width.saturating_add(1))
                     .count()
                     <= width
-                    || !text[b..end].trim().is_empty() && text[b..end].trim() != ";"
+                    || !imports && !text[b..end].trim().is_empty() && text[b..end].trim() != ";"
                 {
                     continue;
                 }
                 let indent = unit.repeat(depth);
                 let inner = text[a + 1..b - 1].trim_end();
-                let trailing =
-                    inner.ends_with(',') || rules.trailing_comma.as_deref() == Some("all");
-                let mut value = String::from("(");
+                let trailing = inner.ends_with(',')
+                    || rules.trailing_comma.as_deref() == Some("all")
+                    || imports && rules.trailing_comma.as_deref() == Some("es5");
+                let mut value = String::from(&text[a..a + 1]);
                 for (idx, arg) in inner.trim_end_matches(',').split(',').enumerate() {
                     if c.cancelled() {
                         return Err(Status::Cancelled);
@@ -257,7 +275,7 @@ pub(super) fn edits(
                 }
                 value.push_str(newline);
                 value.push_str(&indent);
-                value.push(')');
+                value.push_str(&text[b - 1..b]);
                 (a, b, value)
             }
             Hint::Space(a, _) if a < wrapped_until => continue,
@@ -306,7 +324,7 @@ pub(super) fn edits(
             end: position(text, b).map_err(|_| Status::Error)?,
         };
         if selection.is_none_or(|s| s.start <= range.start && range.end <= s.end) {
-            if matches!(hint, Hint::Arguments(..)) {
+            if matches!(hint, Hint::FlatList(..)) {
                 wrapped_until = b;
             }
             patches.push((a, b, value))
