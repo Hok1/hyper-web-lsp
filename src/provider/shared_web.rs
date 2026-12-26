@@ -136,6 +136,7 @@ impl Binding {
             .reserve(self.working_bytes)
             .map_err(|_| Status::BudgetExceeded)?;
         let mut file = crate::File::default();
+        let mut projected = 0usize;
         let view = hosted::parse(
             uri,
             text,
@@ -144,6 +145,7 @@ impl Binding {
             Some((&mut file, &self.parses)),
             &mut |bytes| {
                 leases.push(h.reserve(bytes)?);
+                projected = projected.saturating_add(bytes);
                 Ok(())
             },
         )?;
@@ -164,7 +166,14 @@ impl Binding {
                     .capacity()
                     .saturating_mul(std::mem::size_of::<super::format::Hint>()),
             );
-        leases.push(h.reserve(bytes).map_err(|_| Status::BudgetExceeded)?);
+        // Syntax leases already cover the retained projection. Only charge
+        // an excess if its measured buffers need more than that estimate.
+        if bytes > projected {
+            leases.push(
+                h.reserve(bytes - projected)
+                    .map_err(|_| Status::BudgetExceeded)?,
+            );
+        }
         Ok((file, view))
     }
     fn facts(

@@ -1230,14 +1230,23 @@ fn elastic_dense_batch_restores_every_declaration() {
         };
         rt.apply(&[saved(&changed), put("b.js", "fetch('/base')")])
             .unwrap();
-        let views = [URI, "file:///fixture/b.js"].map(|u| session.view(web.spec(), u).unwrap());
+        let views = ["file:///fixture/b.js", URI].map(|u| session.view(web.spec(), u).unwrap());
         if round == 0 {
+            let stop = Cancellation::default();
+            stop.cancel();
+            assert!(matches!(
+                session.facts_batch(&views, &stop),
+                Err(Error::Cancelled)
+            ));
+            assert_eq!(web.parses(), 0);
             let peer = budget.reserve(96_000_000).unwrap();
+            let held = budget.in_use();
             assert!(matches!(
                 session.facts_batch(&views, &c),
                 Err(Error::BudgetExceeded)
             ));
             assert_eq!(rt.cache_stats().unwrap().writes, 0);
+            assert_eq!(budget.in_use(), held);
             drop(peer);
         }
         let initial = web.parses();
