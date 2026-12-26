@@ -1008,6 +1008,37 @@ fn vue_auto_import_proof_is_snapshot_local() {
     rt.apply(&[save(barrel, "export {Search as Filters} from './missing'")])
         .unwrap();
     assert!(ask().items.is_empty());
+    let imported = src.replace(
+        "interface State {q:Query}",
+        "import type {Form as State} from './api';",
+    );
+    let model = "file:///fixture/models/state.ts";
+    rt.apply(&[
+        save(uri, &imported),
+        save(barrel, "export {Data as Form} from './models/state'"),
+        save(
+            model,
+            "import type {Search as Query} from './filters'; export interface Data {q:Query}",
+        ),
+        save(
+            "file:///fixture/models/filters.ts",
+            "export interface Search {userExternal:boolean}",
+        ),
+    ])
+    .unwrap();
+    assert!(
+        matches!(&ask().items[..],[Entry::Completion{label,type_name:Some(ty),..}] if label=="userExternal"&&ty=="boolean")
+    );
+    let old_state = ticket();
+    for bad in [
+        "export interface Data {q:Query}",
+        "import type {Search as Query} from './filters'; export interface Data<Query> {q:Query}",
+        "import type {Search as Query} from './filters'; export interface Other {q:Query}",
+    ] {
+        rt.apply(&[save(model, bad)]).unwrap();
+        assert!(ask().items.is_empty());
+    }
+    assert_eq!(e.run(old_state, &c).status, Status::Stale);
     rt.apply(&[save(uri, src)]).unwrap();
     let old = ticket();
     rt.apply(&[Change::Deleted { uri: meta.into() }]).unwrap();
