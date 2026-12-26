@@ -330,6 +330,140 @@ fn imported_call_uses_one_authorized_origin() {
 }
 
 #[test]
+fn argument_diagnostics_require_one_live_import_and_plain_signature() {
+    let root = "file:///fixture/";
+    let uri = "file:///fixture/User.vue";
+    let body = "<script setup lang='ts'>\r\nimport { users as load } from '@/index';\r\n/*😀*/ load('ok', 'bad');\r\nload('ok', 1);\r\nfunction nested(load:any){load('ok','shadow')}\r\n{ const load=other; load('ok','block') }\r\nload('ok', unknown());\r\n// @ts-expect-error\r\nload('ok','ignored');\r\n</script>";
+    let barrel = "export { listUser as users } from './api'";
+    let api = "export function listUser(name:string, page:number):void {}";
+    let rt = shared::Runtime::new("W", root, Arc::new(Budget::new(12_000_000))).unwrap();
+    let web = hyper_web_lsp::WebAnalysis::install(&rt, root, 1_000_000).unwrap();
+    let p = web.provider(rt.session("S").unwrap()).unwrap();
+    let h = p.attach("W", serde_json::json!({}), 1_000_000).unwrap();
+    let g = || h.revision();
+    let e = Editor::new(&h, "S", &g, Some(&p));
+    let save = |name: &str, text: &str| Change::Saved {
+        uri: format!("{root}{name}"),
+        text: text.into(),
+    };
+    rt.apply(&[
+        save("User.vue", body),
+        save(
+            "tsconfig.json",
+            r#"{"compilerOptions":{"paths":{"@/*":["src/*"]}}}"#,
+        ),
+        save("src/index.ts", barrel),
+        save("src/api.ts", api),
+        save(
+            "src/other.ts",
+            "export function users(name:string,page:boolean){}",
+        ),
+    ])
+    .unwrap();
+    let ticket = || {
+        e.query(
+            "arguments",
+            Some(Document {
+                uri: uri.into(),
+                version: h.read("S", uri).unwrap().version,
+            }),
+            Action::Diagnostics(Scope::File),
+            10,
+        )
+    };
+    let c = Cancellation::default();
+    let ask = || e.run(ticket(), &c);
+    let page = ask();
+    assert_eq!(page.status, Status::Partial);
+    let [
+        Entry::Diagnostic {
+            rule,
+            location,
+            fix_ids,
+            message,
+            ..
+        },
+    ] = &page.items[..]
+    else {
+        panic!("expected one argument error {:?}", page.items)
+    };
+    assert_eq!(rule, "web.incompatible-argument");
+    assert!(message.contains("number") && message.contains("string") && message.contains('2'));
+    assert!(fix_ids.is_empty());
+    let a = body.find("'bad'").unwrap();
+    assert_eq!(location.range.start, position(body, a).unwrap());
+    assert_eq!(location.range.end, position(body, a + 5).unwrap());
+    let old = ticket();
+    // Only the dependency changes. The previously valid second call now
+    // fails while the first must lose its obsolete diagnostic.
+    rt.apply(&[save(
+        "src/api.ts",
+        "export function listUser(name:string,page:string){}",
+    )])
+    .unwrap();
+    let moved = ask();
+    let [Entry::Diagnostic { rule, location, .. }] = &moved.items[..] else {
+        panic!("expected relocated error {:?}", moved.items)
+    };
+    assert_eq!(rule, "web.incompatible-argument");
+    assert_eq!(
+        location.range.start,
+        position(body, body.find("1);").unwrap()).unwrap()
+    );
+    for (index, def) in [
+        (
+            barrel,
+            "export function listUser(name:string,page:number):void; export function listUser(name:string,page:any){}",
+        ),
+        (
+            barrel,
+            "export function listUser(name:string,page:string|number){}",
+        ),
+        ("export type {listUser as users} from './api'", api),
+        ("export {listUser as users} from './missing'", api),
+        (
+            "export {listUser as users} from './api'; export {users} from './other'",
+            api,
+        ),
+        ("export * from './index'", api),
+    ] {
+        rt.apply(&[save("src/index.ts", index), save("src/api.ts", def)])
+            .unwrap();
+        let result = ask();
+        assert_eq!(result.status, Status::Partial);
+        assert!(result.items.is_empty(), "{index} {def}: {:?}", result.items);
+    }
+    let conflict = body.replace("/*😀*/", "const load=other; /*😀*/");
+    rt.apply(&[
+        save("User.vue", &conflict),
+        save("src/index.ts", barrel),
+        save("src/api.ts", api),
+    ])
+    .unwrap();
+    assert!(ask().items.is_empty());
+    let two = body.replace("load('ok', 'bad')", "load(true, 'bad')");
+    rt.apply(&[save("User.vue", &two)]).unwrap();
+    let mut next = Some(e.query("project", None, Action::Diagnostics(Scope::Project), 1));
+    let mut starts = Vec::new();
+    while let Some(t) = next {
+        let page = e.run(t, &c);
+        assert_eq!(page.status, Status::Partial);
+        let [Entry::Diagnostic { rule, location, .. }] = &page.items[..] else {
+            panic!("unexpected page {:?}", page.items)
+        };
+        assert_eq!(rule, "web.incompatible-argument");
+        starts.push(location.range.start);
+        assert!(starts.len() <= 2);
+        next = page.next;
+    }
+    assert_eq!(
+        starts,
+        ["true", "'bad'"].map(|word| position(&two, two.find(word).unwrap()).unwrap())
+    );
+    assert_eq!(e.run(old, &c).status, Status::Stale);
+}
+
+#[test]
 fn project_diagnostics_page_and_repair() {
     let root = "file:///fixture/";
     let files = ["a.ts", "b.js", "c.vue"]

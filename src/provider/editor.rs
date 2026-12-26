@@ -221,173 +221,200 @@ impl EditorProvider for WebProvider {
                 });
             }
         }
-        let cached = self.cache.lock().unwrap().snapshot.take();
-        let _lease = match cached {
-            Some((_, _, lease)) => lease,
-            None => h.reserve(cap).map_err(|_| Status::BudgetExceeded)?,
-        };
-        let mut remaining = cap;
-        let _source = super::source_lease(h, text.len(), &mut remaining)?;
-        let mut live = Vec::new();
-        let view = match &self.shared {
-            Some(b) => b.view(h, &q.session_id, uri, c, text, &mut live)?,
-            None => hosted::parse(uri, text, c, &q.workspace_id, None, &mut |_| Ok(()))?,
-        };
-        match &q.action {
-            Action::Completion { position: p, .. } => {
-                let at = byte_offset(text, *p).map_err(|_| Status::Error)?;
-                let a = text[..at].trim_end_matches(ident).len();
-                let b = text.len() - text[at..].trim_start_matches(ident).len();
-                let range = span(text, a, b)?;
-                if view
-                    .scripts
-                    .iter()
-                    .any(|&(start, end)| start <= a && b <= end)
-                    && !view
-                        .literals
+        let mut render = |view: hosted::View| -> Outcome<()> {
+            match &q.action {
+                Action::Completion { position: p, .. } => {
+                    let at = byte_offset(text, *p).map_err(|_| Status::Error)?;
+                    let a = text[..at].trim_end_matches(ident).len();
+                    let b = text.len() - text[at..].trim_start_matches(ident).len();
+                    let range = span(text, a, b)?;
+                    if view
+                        .scripts
                         .iter()
-                        .any(|&(start, end)| start < at && at <= end)
-                    && !text[..a].trim_end().ends_with('.')
-                {
-                    for row in &view.rows {
-                        if c.cancelled() {
-                            return Err(Status::Cancelled);
-                        }
-                        if row.parent_id.is_none()
-                            && row.name.starts_with(&text[a..at])
-                            && !emit(Entry::Completion {
-                                id: row.symbol_id.clone(),
-                                label: row.name.clone(),
-                                qualified_name: row.name.clone(),
-                                kind: row.kind.clone(),
-                                type_name: row.return_type.clone(),
-                                sort_key: row.name.clone(),
-                                replace: Edit {
-                                    range,
-                                    expected: text[a..b].into(),
-                                    insert: row.name.clone(),
-                                },
-                                imports: vec![],
-                            })
-                        {
-                            break;
-                        }
-                    }
-                }
-            }
-            Action::Diagnostics(Scope::File) | Action::CodeActions { .. } => {
-                for &at in &view.redundant {
-                    let range = span(text, at, at + 1)?;
-                    let id = format!(
-                        "web-extra-semicolon-{}",
-                        self.cursor_key.hash_one((uri, doc.version, q.revision, at))
-                    );
-                    if let Action::CodeActions {
-                        diagnostic_id,
-                        range: r,
-                    } = &q.action
+                        .any(|&(start, end)| start <= a && b <= end)
+                        && !view
+                            .literals
+                            .iter()
+                            .any(|&(start, end)| start < at && at <= end)
+                        && !text[..a].trim_end().ends_with('.')
                     {
-                        if *diagnostic_id == id && *r == range {
-                            emit(Entry::CodeAction {
-                                id,
-                                title: "Remove redundant semicolon".into(),
-                                edits: vec![Edit {
-                                    range,
-                                    expected: ";".into(),
-                                    insert: String::new(),
-                                }],
-                            });
-                            break;
-                        }
-                    } else if !emit(Entry::Diagnostic {
-                        id: id.clone(),
-                        location: Location {
-                            document: doc.clone(),
-                            range,
-                        },
-                        severity: Severity::Hint,
-                        rule: "web.extra-semicolon".into(),
-                        message: "Redundant semicolon".into(),
-                        related: vec![],
-                        fix_ids: vec![id],
-                    }) {
-                        break;
-                    }
-                }
-                if matches!(q.action, Action::Diagnostics(_)) {
-                    for &(a, b, kind, ref message) in &view.mismatches {
-                        if c.cancelled() {
-                            return Err(Status::Cancelled);
-                        }
-                        let category = match kind {
-                            hosted::Mismatch::Initializer => "initializer",
-                            hosted::Mismatch::Return => "return",
-                        };
-                        if !emit(Entry::Diagnostic {
-                            id: format!(
-                                "web-{category}-{}",
-                                self.cursor_key
-                                    .hash_one((uri, doc.version, q.revision, a, b))
-                            ),
-                            location: Location {
-                                document: doc.clone(),
-                                range: span(text, a, b)?,
-                            },
-                            severity: Severity::Error,
-                            rule: format!("web.incompatible-{category}"),
-                            message: message.clone(),
-                            related: vec![],
-                            fix_ids: vec![],
-                        }) {
-                            break;
-                        }
-                    }
-                    for &(a, b) in &view.syntax {
-                        if c.cancelled() {
-                            return Err(Status::Cancelled);
-                        }
-                        if !emit(Entry::Diagnostic {
-                            id: format!(
-                                "web-syntax-{}",
-                                self.cursor_key
-                                    .hash_one((uri, doc.version, q.revision, a, b))
-                            ),
-                            location: Location {
-                                document: doc.clone(),
-                                range: span(text, a, b)?,
-                            },
-                            severity: Severity::Error,
-                            rule: "web.syntax".into(),
-                            message: if a == b {
-                                "Missing syntax token"
-                            } else {
-                                "Invalid script syntax"
+                        for row in &view.rows {
+                            if c.cancelled() {
+                                return Err(Status::Cancelled);
                             }
-                            .into(),
+                            if row.parent_id.is_none()
+                                && row.name.starts_with(&text[a..at])
+                                && !emit(Entry::Completion {
+                                    id: row.symbol_id.clone(),
+                                    label: row.name.clone(),
+                                    qualified_name: row.name.clone(),
+                                    kind: row.kind.clone(),
+                                    type_name: row.return_type.clone(),
+                                    sort_key: row.name.clone(),
+                                    replace: Edit {
+                                        range,
+                                        expected: text[a..b].into(),
+                                        insert: row.name.clone(),
+                                    },
+                                    imports: vec![],
+                                })
+                            {
+                                break;
+                            }
+                        }
+                    }
+                }
+                Action::Diagnostics(Scope::File) | Action::CodeActions { .. } => {
+                    for &at in &view.redundant {
+                        let range = span(text, at, at + 1)?;
+                        let id = format!(
+                            "web-extra-semicolon-{}",
+                            self.cursor_key.hash_one((uri, doc.version, q.revision, at))
+                        );
+                        if let Action::CodeActions {
+                            diagnostic_id,
+                            range: r,
+                        } = &q.action
+                        {
+                            if *diagnostic_id == id && *r == range {
+                                emit(Entry::CodeAction {
+                                    id,
+                                    title: "Remove redundant semicolon".into(),
+                                    edits: vec![Edit {
+                                        range,
+                                        expected: ";".into(),
+                                        insert: String::new(),
+                                    }],
+                                });
+                                break;
+                            }
+                        } else if !emit(Entry::Diagnostic {
+                            id: id.clone(),
+                            location: Location {
+                                document: doc.clone(),
+                                range,
+                            },
+                            severity: Severity::Hint,
+                            rule: "web.extra-semicolon".into(),
+                            message: "Redundant semicolon".into(),
                             related: vec![],
-                            fix_ids: vec![],
+                            fix_ids: vec![id],
                         }) {
                             break;
                         }
                     }
+                    if matches!(q.action, Action::Diagnostics(_)) {
+                        for &(a, b, kind, ref message) in &view.mismatches {
+                            if c.cancelled() {
+                                return Err(Status::Cancelled);
+                            }
+                            let category = match kind {
+                                hosted::Mismatch::Initializer => "initializer",
+                                hosted::Mismatch::Return => "return",
+                                hosted::Mismatch::Argument => "argument",
+                            };
+                            if !emit(Entry::Diagnostic {
+                                id: format!(
+                                    "web-{category}-{}",
+                                    self.cursor_key
+                                        .hash_one((uri, doc.version, q.revision, a, b))
+                                ),
+                                location: Location {
+                                    document: doc.clone(),
+                                    range: span(text, a, b)?,
+                                },
+                                severity: Severity::Error,
+                                rule: format!("web.incompatible-{category}"),
+                                message: message.clone(),
+                                related: vec![],
+                                fix_ids: vec![],
+                            }) {
+                                break;
+                            }
+                        }
+                        for &(a, b) in &view.syntax {
+                            if c.cancelled() {
+                                return Err(Status::Cancelled);
+                            }
+                            if !emit(Entry::Diagnostic {
+                                id: format!(
+                                    "web-syntax-{}",
+                                    self.cursor_key
+                                        .hash_one((uri, doc.version, q.revision, a, b))
+                                ),
+                                location: Location {
+                                    document: doc.clone(),
+                                    range: span(text, a, b)?,
+                                },
+                                severity: Severity::Error,
+                                rule: "web.syntax".into(),
+                                message: if a == b {
+                                    "Missing syntax token"
+                                } else {
+                                    "Invalid script syntax"
+                                }
+                                .into(),
+                                related: vec![],
+                                fix_ids: vec![],
+                            }) {
+                                break;
+                            }
+                        }
+                    }
                 }
-            }
-            Action::Format {
-                selection,
-                style,
-                newline,
-            } if matches!(style.as_str(), "" | "default") => {
-                let rules = super::format::rules(h, q, c, root, self.require_manifest, uri)?;
-                let edits =
-                    super::format::edits(text, &view.format, *selection, newline, &rules, c)?;
-                if !edits.is_empty() {
-                    emit(Entry::Format {
-                        id: "web-script-format".into(),
-                        edits,
-                    });
+                Action::Format {
+                    selection,
+                    style,
+                    newline,
+                } if matches!(style.as_str(), "" | "default") => {
+                    let rules = super::format::rules(h, q, c, root, self.require_manifest, uri)?;
+                    let edits =
+                        super::format::edits(text, &view.format, *selection, newline, &rules, c)?;
+                    if !edits.is_empty() {
+                        emit(Entry::Format {
+                            id: "web-script-format".into(),
+                            edits,
+                        });
+                    }
                 }
+                _ => return Err(Status::Unsupported),
             }
-            _ => return Err(Status::Unsupported),
+            Ok(())
+        };
+        if matches!(q.action, Action::Diagnostics(Scope::File)) {
+            let generation = || q.generation;
+            let hosted =
+                hyper_lsp_core::hosted::Hosted::new(h, &q.session_id, &generation, Some(self));
+            let ticket = hosted.query(&q.request_id, doc.clone(), None, 1);
+            if ticket.scope().revision != q.revision {
+                return Err(Status::Stale);
+            }
+            let mut result = Err(Status::Error);
+            self.window(
+                h,
+                &ticket,
+                c,
+                hosted::Search::Diagnostics,
+                |view, _, _, _| {
+                    result = render(view);
+                    (Vec::<()>::new(), None)
+                },
+            )?;
+            result?;
+        } else {
+            let cached = self.cache.lock().unwrap().snapshot.take();
+            let _lease = match cached {
+                Some((_, _, lease)) => lease,
+                None => h.reserve(cap).map_err(|_| Status::BudgetExceeded)?,
+            };
+            let mut remaining = cap;
+            let _source = super::source_lease(h, text.len(), &mut remaining)?;
+            let mut live = Vec::new();
+            let view = match &self.shared {
+                Some(b) => b.view(h, &q.session_id, uri, c, text, &mut live)?,
+                None => hosted::parse(uri, text, c, &q.workspace_id, None, &mut |_| Ok(()))?,
+            };
+            render(view)?;
         }
         if c.cancelled() {
             return Err(Status::Cancelled);
@@ -398,7 +425,14 @@ impl EditorProvider for WebProvider {
         Ok(Batch {
             items,
             next_cursor,
-            partial_reason: Some("Local script declarations only".into()),
+            partial_reason: Some(
+                if matches!(q.action, Action::Diagnostics(_)) {
+                    "Partial script checks and proven direct literal calls"
+                } else {
+                    "Local script declarations only"
+                }
+                .into(),
+            ),
         })
     }
 }
