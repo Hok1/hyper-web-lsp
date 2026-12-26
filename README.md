@@ -93,6 +93,6 @@ cargo test --workspace --locked --offline
 
 ### C2 授权清单
 
-宿主同步后调用 session.handle_with_files(files)，将所得 handle.host.clone() 传给 create_provider，再由 attach 得到同绑定的查询句柄。revision 或授权变化后重新绑定。清单按规范 URI 排序且唯一，读入前验证授权。中途遍历失败时丢弃整页。旧宿主使用 list，清单宿主应避免将遍历启动失败表示成旧接口专用的 Unavailable。
+宿主同步后调用 session.handle_with_files(files)，将所得 handle.host.clone() 传给 create_provider，再由 attach 得到同绑定的查询句柄。revision 或授权变化后重新绑定。清单按规范 URI 排序且唯一，读入前验证授权。中途遍历失败时丢弃整页。旧宿主使用 list，清单宿主在 create_provider 的本地配置中传入 `"requireManifest": true`，这样即使遍历在首项前返回 Unavailable，也不会退回仅含常驻文件的列表。
 
 清单 HTTP 查询按文件处理，仅收集当前页。即使已满页仍检查后续动态调用与语法缺口。清单模式不会缓存第二份项目，翻页需再次遍历。普通导航仍需要项目语义工作集，反向关系仍需保存候选模块，租约不足时尚未实现分批重试。

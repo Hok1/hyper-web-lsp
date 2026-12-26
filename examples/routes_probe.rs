@@ -161,7 +161,10 @@ fn main() {
             .unwrap()
             .handle_with_files(Arc::new(Manifest(files)));
         assert!(handle.list().is_empty());
-        create_provider(handle.host, json!({"rootUri":base.as_str()}))
+        create_provider(
+            handle.host,
+            json!({"rootUri":base.as_str(),"requireManifest":true}),
+        )
     } else if mode == "shared" || disk {
         let rt = if disk {
             #[cfg(all(windows, feature = "persistent"))]

@@ -27,6 +27,7 @@ pub struct RoutePage {
 /// One host and one authorized root per provider instance.
 pub struct WebProvider {
     shared: Option<shared_web::Binding>,
+    require_manifest: bool,
     cursor_key: RandomState,
     host: Arc<dyn HostServices>,
     root: Option<Url>,
@@ -45,6 +46,7 @@ pub fn create_provider(host: Arc<dyn HostServices>, config: Value) -> WebProvide
         });
     WebProvider {
         shared: None,
+        require_manifest: config["requireManifest"].as_bool().unwrap_or(false),
         host,
         root,
         attached: Mutex::default(),
@@ -254,7 +256,8 @@ impl WebProvider {
         {
             return Ok(page);
         }
-        let (mut uris, manifest) = inventory(h, &r.session_id, r.revision, c)?;
+        let (mut uris, manifest) =
+            inventory(h, &r.session_id, r.revision, c, self.require_manifest)?;
         if let Some(doc) = &r.document {
             uris.push(doc.uri.clone())
         }
@@ -416,6 +419,7 @@ fn inventory(
     session: &str,
     revision: u64,
     c: &Cancellation,
+    required: bool,
 ) -> std::result::Result<(Vec<String>, bool), Status> {
     let mut uris = Vec::new();
     let result = h.visit_files(session, revision, c, &mut |uri| {
@@ -427,7 +431,7 @@ fn inventory(
     });
     match result {
         Ok(()) => Ok((uris, true)),
-        Err(Error::Unavailable) if uris.is_empty() => Ok((h.list(), false)),
+        Err(Error::Unavailable) if !required && uris.is_empty() => Ok((h.list(), false)),
         Err(Error::Cancelled) => Err(Status::Cancelled),
         Err(Error::Stale | Error::Denied) => Err(Status::Stale),
         Err(Error::BudgetExceeded) => Err(Status::BudgetExceeded),
@@ -530,7 +534,7 @@ impl WebProvider {
         });
         match result {
             Ok(()) => {}
-            Err(Error::Unavailable) if !visited => return Ok(None),
+            Err(Error::Unavailable) if !self.require_manifest && !visited => return Ok(None),
             Err(Error::Cancelled) => return Err(Status::Cancelled),
             Err(Error::BudgetExceeded) => return Err(Status::BudgetExceeded),
             Err(Error::Stale | Error::Denied | Error::Missing) => return Err(Status::Stale),

@@ -517,7 +517,8 @@ impl WebProvider {
             std::collections::BTreeSet::from([project.relative(uri).ok_or(Status::Error)?]);
         let mut budget = cap - bytes;
         if relations {
-            let (mut files, manifest) = super::inventory(h, &s.session_id, s.revision, c)?;
+            let (mut files, manifest) =
+                super::inventory(h, &s.session_id, s.revision, c, self.require_manifest)?;
             files.sort();
             files.dedup();
             let mut pending = BTreeMap::new();

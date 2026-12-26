@@ -936,3 +936,30 @@ fn manifest_tail_preserves_partial_and_discards_failed_traversals() {
         }
     }
 }
+
+#[test]
+fn required_manifest_cannot_fallback_to_partial_resident_list() {
+    struct Offline;
+    impl shared::WorkspaceFiles for Offline {
+        fn visit(&self, _: &Cancellation, _: &mut dyn FnMut(&str) -> Result<()>) -> Result<()> {
+            Err(Error::Unavailable)
+        }
+        fn read(&self, _: &str) -> Result<Arc<str>> {
+            Err(Error::Denied)
+        }
+    }
+    let rt = Runtime::new("W", ROOT, Arc::new(Budget::new(1_000_000))).unwrap();
+    rt.apply(&[saved("fetch('/only-resident')")]).unwrap();
+    let h = rt
+        .session("A")
+        .unwrap()
+        .handle_with_files(Arc::new(Offline));
+    let p = hyper_web_lsp::create_provider(h.host, json!({"rootUri":ROOT,"requireManifest":true}));
+    let h = p.attach("W", json!({}), 100_000).unwrap();
+    assert!(
+        p.routes_page(&h, &route_request(&h, "/"), &Cancellation::default())
+            .is_err()
+    );
+    let page = symbols(&p, &h, "A");
+    assert_ne!(page.status, Status::Ok);
+}
