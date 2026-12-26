@@ -720,6 +720,13 @@ fn vue_loop_and_slot_shadow_only_their_subtree() {
         "<section v-for=\"(user, i) in rows\"><b>{{ user.na }}</b></section>",
         "<template #default=\"user\"><span :title=\"user.na\" /></template>",
         "<template v-slot:row=\"{user}\">{{ user.na }}</template>",
+        "<template #default=\"{ node, data }\"><b :title=\"user.na\"/></template>",
+        "<template #default=\"{ node: user, data }\">{{ user.na }}</template>",
+        "<template #default=\"{ user: item }\">{{ user.na }}</template>",
+        "<template #default=\"{ node: { user } }\">{{ user.na }}</template>",
+        "<template #default=\"{ node, ...rest }\">{{ user.na }}</template>",
+        "<template #default=\"{ data = other }\">{{ user.na }}</template>",
+        "<section v-for=\"user in rows\"><template #default=\"{ node, data }\">{{ user.na }}</template></section>",
         "<!-- {{ user.na }} --><p v-pre>{{ user.na }}</p>",
         "<img alt=ok><template #default><b v-if=\"n > 1\">{{ user.na }}</b></template></template>\r\n",
         "<script setup lang='ts'>interface User {name:string}\r\nconst user:User=model;</script>"
@@ -742,7 +749,10 @@ fn vue_loop_and_slot_shadow_only_their_subtree() {
     }
     assert_eq!(
         actual,
-        [true, true, false, false, false, false, false, true]
+        [
+            true, true, false, false, false, true, false, true, false, false, false, false, false,
+            false, true
+        ]
     );
 }
 
