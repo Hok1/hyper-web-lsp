@@ -231,7 +231,7 @@ impl EditorProvider for WebProvider {
         let mut live = Vec::new();
         let view = match &self.shared {
             Some(b) => b.view(h, &q.session_id, uri, c, text, &mut live)?,
-            None => hosted::parse(uri, text, c, &q.workspace_id, None)?,
+            None => hosted::parse(uri, text, c, &q.workspace_id, None, &mut |_| Ok(()))?,
         };
         match &q.action {
             Action::Completion { position: p, .. } => {

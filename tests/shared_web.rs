@@ -1164,7 +1164,7 @@ fn desktop_large_source_tail_is_visible_across_entry_points() {
 }
 
 #[test]
-fn dense_live_projection_survives_a_small_fact_slot() {
+fn dense_projection_exceeds_the_initial_scratch_without_reparsing() {
     let budget = Arc::new(Budget::new(100_000_000));
     let rt = Runtime::new("W", ROOT, budget.clone()).unwrap();
     let web = WebAnalysis::install(&rt, ROOT, 2_000_000).unwrap();
@@ -1194,7 +1194,8 @@ fn dense_live_projection_survives_a_small_fact_slot() {
             .path,
         "/dense"
     );
-    assert_eq!(budget.in_use(), 0);
+    assert_eq!(web.parses(), 1);
+    assert!(budget.in_use() > 0);
     c.cancel();
     assert_eq!(v.structure(&q, &c).status, Status::Cancelled);
 }
@@ -1230,9 +1231,19 @@ fn elastic_dense_batch_restores_every_declaration() {
         rt.apply(&[saved(&changed), put("b.js", "fetch('/base')")])
             .unwrap();
         let views = [URI, "file:///fixture/b.js"].map(|u| session.view(web.spec(), u).unwrap());
+        if round == 0 {
+            let peer = budget.reserve(96_000_000).unwrap();
+            assert!(matches!(
+                session.facts_batch(&views, &c),
+                Err(Error::BudgetExceeded)
+            ));
+            assert_eq!(rt.cache_stats().unwrap().writes, 0);
+            drop(peer);
+        }
+        let initial = web.parses();
         assert_eq!(session.facts_batch(&views, &c).unwrap().len(), 2);
         assert_eq!(rt.cache_stats().unwrap().hits, [0, 2, 1][round]);
-        assert_eq!(web.parses(), [2, 0, 1][round]);
+        assert_eq!(web.parses() - initial, [2, 0, 1][round]);
         let g = || h.revision();
         let api = Hosted::new(&h, "A", &g, Some(&p));
         let doc = Document {
@@ -1260,7 +1271,7 @@ fn elastic_dense_batch_restores_every_declaration() {
             q = next;
         }
         assert_eq!(n, 3000);
-        assert_eq!(web.parses(), [2, 0, 1][round]);
+        assert_eq!(web.parses() - initial, [2, 0, 1][round]);
         rt.release_saved(&session, h.revision(), &[URI, "file:///fixture/b.js"], &c)
             .unwrap();
     }
