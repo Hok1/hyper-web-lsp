@@ -972,6 +972,43 @@ fn vue_auto_import_proof_is_snapshot_local() {
     assert!(ask().items.is_empty());
     rt.apply(&[save(meta, proof)]).unwrap();
     assert!(matches!(&ask().items[..],[Entry::Completion{label,..}] if label=="userName"));
+    // Resolve the state field in the declaring module, preserving its alias.
+    let external = src.replace(
+        "interface Query {userName:string}",
+        "import type {Filters as Query} from './api';",
+    );
+    let barrel = "file:///fixture/api.ts";
+    rt.apply(&[
+        save(uri, &external),
+        save(barrel, "export {Search as Filters} from './query'"),
+        save(
+            "file:///fixture/query.ts",
+            "export interface Search {userId:number}",
+        ),
+        save(
+            "file:///fixture/other.ts",
+            "export interface Filters {userWrong:boolean}",
+        ),
+    ])
+    .unwrap();
+    assert!(
+        matches!(&ask().items[..],[Entry::Completion{label,type_name:Some(ty),..}] if label=="userId"&&ty=="number")
+    );
+    let stale = ticket();
+    rt.apply(&[
+        save(barrel, "export * from './left';export * from './other'"),
+        save(
+            "file:///fixture/left.ts",
+            "export interface Filters {userId:number}",
+        ),
+    ])
+    .unwrap();
+    assert_eq!(e.run(stale, &c).status, Status::Stale);
+    assert!(ask().items.is_empty());
+    rt.apply(&[save(barrel, "export {Search as Filters} from './missing'")])
+        .unwrap();
+    assert!(ask().items.is_empty());
+    rt.apply(&[save(uri, src)]).unwrap();
     let old = ticket();
     rt.apply(&[Change::Deleted { uri: meta.into() }]).unwrap();
     assert_eq!(e.run(old, &c).status, Status::Stale);
