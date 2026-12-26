@@ -3,6 +3,7 @@ use hyper_lsp_core::{hosted::*, *};
 use std::{collections::BTreeMap, hash::BuildHasher, sync::Arc};
 use tree_sitter::{Node, Parser};
 
+mod arguments;
 type CallSite = (usize, usize, usize, usize, Vec<usize>);
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct View<'a> {
@@ -14,7 +15,8 @@ pub(super) struct View<'a> {
     heritage: Vec<(usize, String, bool)>,
     excluded: Vec<usize>,
     overrides: Vec<usize>,
-    plain_methods: Vec<usize>,
+    plain_parameters: Vec<usize>,
+    arguments: arguments::Calls,
     pub(super) calls: Vec<CallSite>,
     pub(super) scripts: Vec<(usize, usize)>,
     pub(super) literals: Vec<(usize, usize)>,
@@ -56,6 +58,7 @@ fn annotation(n: Node, s: &str, key: &str) -> Option<String> {
 pub(super) enum Mismatch {
     Initializer,
     Return,
+    Argument,
 }
 
 fn literal_mismatch(n: Node, body: &str, base: usize) -> Option<(usize, usize, Mismatch, String)> {
@@ -125,23 +128,8 @@ fn literal_mismatch(n: Node, body: &str, base: usize) -> Option<(usize, usize, M
     ) {
         return None;
     }
-    let actual = match value.kind() {
-        "string" | "template_string" => "string",
-        "true" | "false" => "boolean",
-        "number" if body[value.byte_range()].ends_with('n') => "bigint",
-        "number" => "number",
-        _ => return None,
-    };
-    if actual == expected {
-        return None;
-    }
-    let suppressed = body[..value.start_byte()]
-        .rsplit('\n')
-        .skip(1)
-        .map(str::trim)
-        .take_while(|line| line.is_empty() || line.starts_with("//") || line.ends_with("*/"))
-        .any(|line| line.contains("@ts-ignore") || line.contains("@ts-expect-error"));
-    if suppressed {
+    let actual = primitive(value, body)?;
+    if actual == expected || suppressed(body, value.start_byte()) {
         return None;
     }
     Some((
@@ -149,12 +137,31 @@ fn literal_mismatch(n: Node, body: &str, base: usize) -> Option<(usize, usize, M
         base + value.end_byte(),
         kind,
         match kind {
+            Mismatch::Argument => unreachable!(),
             Mismatch::Initializer => format!("Cannot assign {actual} to {expected}"),
             Mismatch::Return => {
                 format!("Cannot return {actual} from a function returning {expected}")
             }
         },
     ))
+}
+
+fn primitive(value: Node, body: &str) -> Option<&'static str> {
+    Some(match value.kind() {
+        "string" | "template_string" => "string",
+        "true" | "false" => "boolean",
+        "number" if body[value.byte_range()].ends_with('n') => "bigint",
+        "number" => "number",
+        _ => return None,
+    })
+}
+fn suppressed(body: &str, at: usize) -> bool {
+    body[..at]
+        .rsplit('\n')
+        .skip(1)
+        .map(str::trim)
+        .take_while(|line| line.is_empty() || line.starts_with("//") || line.ends_with("*/"))
+        .any(|line| line.contains("@ts-ignore") || line.contains("@ts-expect-error"))
 }
 
 // Only a single static property access on an imported namespace can
@@ -261,6 +268,9 @@ impl View<'_> {
                 .filter(|t| t.kind() == ",")
                 .map(|t| base + t.start_byte())
                 .collect();
+            if self.check_literals {
+                self.arguments.observe(n, f, args, body, base);
+            }
             self.calls.push((
                 base + f.start_byte(),
                 base + f.end_byte(),
@@ -558,7 +568,10 @@ impl View<'_> {
             }
             // Only required, plain identifiers may be renamed. Keep the full
             // signature for identity and for every other parameter shape.
-            if kind == "method"
+            if (kind == "method"
+                || (self.check_literals
+                    && n.kind() == "function_declaration"
+                    && full.parent().is_some_and(|p| p.kind() == "program")))
                 && n.child_by_field_name("type_parameters").is_none()
                 && params.is_some_and(|list| {
                     list.named_children(&mut list.walk()).all(|p| {
@@ -570,7 +583,7 @@ impl View<'_> {
                     })
                 })
             {
-                self.plain_methods.push(index);
+                self.plain_parameters.push(index);
             }
             owner = Some(index);
             self.rows.push(Declaration {
@@ -609,7 +622,8 @@ pub(super) fn parse<'a>(
         heritage: vec![],
         excluded: vec![],
         overrides: vec![],
-        plain_methods: vec![],
+        plain_parameters: vec![],
+        arguments: Default::default(),
         calls: vec![],
         scripts: vec![],
         literals: vec![],
@@ -703,6 +717,8 @@ pub(super) fn parse<'a>(
                 .take_while(|node| node.kind() == "comment")
                 .any(|node| body[node.byte_range()].contains("@ts-nocheck"));
         view.visit(tree.root_node(), body, base, None, &module, 0)?;
+        view.arguments
+            .retain_imports(tree.root_node(), body, &view.imports);
         if tree.root_node().has_error()
             && !view.gap
             && let Some(tail) = tree
@@ -818,7 +834,10 @@ impl WebProvider {
         let mut available =
             std::collections::BTreeSet::from([project.relative(uri).ok_or(Status::Error)?]);
 
-        if !matches!(scope, Search::Local) {
+        let diagnostics = matches!(scope, Search::Diagnostics);
+        let check_calls =
+            diagnostics && !view.gap && view.scripts.len() == 1 && !view.arguments.0.is_empty();
+        if !matches!(scope, Search::Local) && (!diagnostics || check_calls) {
             let (mut files, manifest) =
                 super::inventory(h, &s.session_id, s.revision, c, self.require_manifest)?;
             files.sort();
@@ -887,6 +906,19 @@ impl WebProvider {
                 if initial && queue.is_empty() {
                     initial = false;
                     let current = project.relative(uri).ok_or(Status::Error)?;
+                    if diagnostics {
+                        for name in view.arguments.0.keys() {
+                            if let Some((spec, _)) = view.imports.imports.get(name) {
+                                queue.extend(project.candidates(
+                                    &current,
+                                    spec,
+                                    true,
+                                    Some(&available),
+                                ));
+                            }
+                        }
+                        continue;
+                    }
                     if let Search::Call { at, hover } = scope {
                         if let Some((a, b, ..)) = view.call_at(at, hover)
                             && let Some(name) = text.get(*a..*b)
@@ -1068,6 +1100,9 @@ impl WebProvider {
                 .filter(|i| cursor(*i) == raw)
                 .ok_or(Status::Stale)?,
         };
+        if check_calls {
+            view.check_arguments(&s.document, &others, &project, &available, c)?;
+        }
         let (items, partial_reason) = build(view, &others, &project, &available);
         for (d, t) in snapshots.values() {
             if c.cancelled() {
@@ -1282,8 +1317,8 @@ fn cross<'a>(
                     };
                     if unique_method(v, a, &method.name).is_some()
                         && (method.signature == base.signature
-                            || (v.plain_methods.binary_search(index).is_ok()
-                                && t.plain_methods.binary_search(&base_idx).is_ok()
+                            || (v.plain_parameters.binary_search(index).is_ok()
+                                && t.plain_parameters.binary_search(&base_idx).is_ok()
                                 && method.parameter_types == base.parameter_types
                                 && method.return_type == base.return_type))
                         && method.signature.is_some()
@@ -1473,6 +1508,7 @@ mod rows {
 
 pub(super) enum Search {
     Local,
+    Diagnostics,
     Members,
     Relations,
     Call { at: usize, hover: bool },
