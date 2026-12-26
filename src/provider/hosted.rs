@@ -31,9 +31,9 @@ pub(super) struct View<'a> {
     accesses: Vec<(usize, usize, String)>,
     pub(super) syntax: Vec<(usize, usize)>,
     pub(super) redundant: Vec<usize>,
-    pub(super) mismatches: Vec<(usize, usize, String)>,
+    pub(super) mismatches: Vec<(usize, usize, Mismatch, String)>,
     #[serde(skip)]
-    check_initializers: bool,
+    check_literals: bool,
     #[serde(skip)]
     script_origin: Option<Position>,
     pub(super) format: Vec<super::format::Hint>,
@@ -52,9 +52,73 @@ fn annotation(n: Node, s: &str, key: &str) -> Option<String> {
         .trim();
     (!value.is_empty()).then(|| value.into())
 }
-fn literal_mismatch(n: Node, body: &str, base: usize) -> Option<(usize, usize, String)> {
-    let value = n.child_by_field_name("value")?;
-    let expected = annotation(n, body, "type")?;
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy)]
+pub(super) enum Mismatch {
+    Initializer,
+    Return,
+}
+
+fn literal_mismatch(n: Node, body: &str, base: usize) -> Option<(usize, usize, Mismatch, String)> {
+    let (value, expected, kind) = match n.kind() {
+        "variable_declarator" => (
+            n.child_by_field_name("value")?,
+            annotation(n, body, "type")?,
+            Mismatch::Initializer,
+        ),
+        "return_statement" | "arrow_function" => {
+            let mut owner = n;
+            let value = if n.kind() == "arrow_function" {
+                n.child_by_field_name("body")?
+            } else {
+                // Stop at the first callable, including untyped closures.
+                // Unknown boundaries (e.g. a generator) never inherit a type.
+                owner = n.parent()?;
+                while matches!(
+                    owner.kind(),
+                    "statement_block"
+                        | "if_statement"
+                        | "else_clause"
+                        | "switch_case"
+                        | "switch_default"
+                        | "switch_body"
+                        | "switch_statement"
+                        | "for_statement"
+                        | "for_in_statement"
+                        | "while_statement"
+                        | "do_statement"
+                        | "try_statement"
+                        | "catch_clause"
+                        | "finally_clause"
+                        | "labeled_statement"
+                ) {
+                    owner = owner.parent()?;
+                }
+                if !matches!(
+                    owner.kind(),
+                    "function_declaration"
+                        | "function_expression"
+                        | "arrow_function"
+                        | "method_definition"
+                ) {
+                    return None;
+                }
+                n.named_children(&mut n.walk())
+                    .find(|v| v.kind() != "comment")?
+            };
+            if owner
+                .children(&mut owner.walk())
+                .any(|v| matches!(v.kind(), "async" | "*"))
+            {
+                return None;
+            }
+            (
+                value,
+                annotation(owner, body, "return_type")?,
+                Mismatch::Return,
+            )
+        }
+        _ => return None,
+    };
     if !matches!(
         expected.as_str(),
         "string" | "number" | "boolean" | "bigint"
@@ -83,7 +147,13 @@ fn literal_mismatch(n: Node, body: &str, base: usize) -> Option<(usize, usize, S
     Some((
         base + value.start_byte(),
         base + value.end_byte(),
-        format!("Cannot assign {actual} to {expected}"),
+        kind,
+        match kind {
+            Mismatch::Initializer => format!("Cannot assign {actual} to {expected}"),
+            Mismatch::Return => {
+                format!("Cannot return {actual} from a function returning {expected}")
+            }
+        },
     ))
 }
 
@@ -199,8 +269,7 @@ impl View<'_> {
                 commas,
             ));
         }
-        if self.check_initializers
-            && n.kind() == "variable_declarator"
+        if self.check_literals
             && let Some(issue) = literal_mismatch(n, body, base)
         {
             self.mismatches.push(issue);
@@ -555,7 +624,7 @@ pub(super) fn parse<'a>(
         syntax: vec![],
         redundant: vec![],
         mismatches: Vec::new(),
-        check_initializers: false,
+        check_literals: false,
         script_origin: None,
         format: vec![],
 
@@ -626,7 +695,7 @@ pub(super) fn parse<'a>(
         }
 
         syntax_gap |= tree.root_node().has_error();
-        view.check_initializers = typed
+        view.check_literals = typed
             && !tree.root_node().has_error()
             && !tree
                 .root_node()

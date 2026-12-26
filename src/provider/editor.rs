@@ -315,13 +315,17 @@ impl EditorProvider for WebProvider {
                     }
                 }
                 if matches!(q.action, Action::Diagnostics(_)) {
-                    for &(a, b, ref message) in &view.mismatches {
+                    for &(a, b, kind, ref message) in &view.mismatches {
                         if c.cancelled() {
                             return Err(Status::Cancelled);
                         }
+                        let category = match kind {
+                            hosted::Mismatch::Initializer => "initializer",
+                            hosted::Mismatch::Return => "return",
+                        };
                         if !emit(Entry::Diagnostic {
                             id: format!(
-                                "web-initializer-{}",
+                                "web-{category}-{}",
                                 self.cursor_key
                                     .hash_one((uri, doc.version, q.revision, a, b))
                             ),
@@ -330,7 +334,7 @@ impl EditorProvider for WebProvider {
                                 range: span(text, a, b)?,
                             },
                             severity: Severity::Error,
-                            rule: "web.incompatible-initializer".into(),
+                            rule: format!("web.incompatible-{category}"),
                             message: message.clone(),
                             related: vec![],
                             fix_ids: vec![],
