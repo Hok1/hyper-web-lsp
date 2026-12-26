@@ -467,3 +467,91 @@ fn member_trigger_after_dot() {
         matches!(&page.items[..],[Entry::Completion{label,replace,..}] if label=="name"&&replace.expected.is_empty())
     );
 }
+
+#[test]
+fn project_format_preserves_multiline_literals_and_uses_nearest_data_config() {
+    let root = "file:///fixture/";
+    let uri = "file:///fixture/src/test.ts";
+    let format = |text: &str, config: &str| {
+        let files = [
+            ("src/test.ts", text),
+            (".prettierrc.json", r#"{"tabWidth":2}"#),
+            ("src/.prettierrc", config),
+        ]
+        .into_iter()
+        .map(|(k, v)| (format!("{root}{k}"), v.into()))
+        .collect();
+        let p = create_provider(
+            Arc::new(MemoryHost::new(root, 4_000_000, 7, files)),
+            serde_json::json!({"rootUri":root}),
+        );
+        let h = p.attach("W", serde_json::json!({}), 1_000_000).unwrap();
+        let e = Editor::new(&h, "S", &|| 1, Some(&p));
+        e.run(
+            e.query(
+                "fmt",
+                Some(Document {
+                    uri: uri.into(),
+                    version: 1,
+                }),
+                Action::Format {
+                    selection: None,
+                    newline: "\r\n".into(),
+                    style: "default".into(),
+                },
+                1,
+            ),
+            &Cancellation::default(),
+        )
+    };
+    let text = "function demo(){\r\nconst name= 'hello';\r\nconst body=\x60a\r\nb\x60;\r\n}";
+    let cfg = r#"{"tabWidth":4,"singleQuote":false}"#;
+    let page = format(text, cfg);
+    let [Entry::Format { edits, .. }] = &page.items[..] else {
+        panic!()
+    };
+    let fixed = apply_edits(text, edits).unwrap();
+    assert_eq!(
+        fixed,
+        "function demo() {\r\n    const name = \"hello\";\r\n    const body = \x60a\r\nb\x60;\r\n}"
+    );
+    assert!(format(&fixed, cfg).items.is_empty());
+    assert!(format(text, r#"{"tabWidth":-2}"#).items.is_empty());
+}
+
+#[test]
+fn aaw_style_safe_statement_boundaries() {
+    let root = "file:///fixture/";
+    let uri = "file:///fixture/demo.ts";
+    let text = "const f=x=>x\r\nconst obj={\r\nname:'ok'\r\n}\r\n";
+    let files=[("demo.ts",text),(".prettierrc.json",r#"{"semi":true,"singleQuote":false,"trailingComma":"all","printWidth":80,"tabWidth":2,"arrowParens":"always","endOfLine":"lf"}"#)].into_iter().map(|(k,v)|(format!("{root}{k}"),v.into())).collect();
+    let p = create_provider(
+        Arc::new(MemoryHost::new(root, 4_000_000, 7, files)),
+        serde_json::json!({"rootUri":root}),
+    );
+    let h = p.attach("W", serde_json::json!({}), 1_000_000).unwrap();
+    let e = Editor::new(&h, "S", &|| 1, Some(&p));
+    let page = e.run(
+        e.query(
+            "fmt",
+            Some(Document {
+                uri: uri.into(),
+                version: 1,
+            }),
+            Action::Format {
+                selection: None,
+                newline: "\r\n".into(),
+                style: "default".into(),
+            },
+            1,
+        ),
+        &Cancellation::default(),
+    );
+    let [Entry::Format { edits, .. }] = &page.items[..] else {
+        panic!()
+    };
+    assert_eq!(
+        apply_edits(text, edits).unwrap(),
+        "const f = (x) => x;\nconst obj = {\n  name: \"ok\",\n};\n"
+    );
+}

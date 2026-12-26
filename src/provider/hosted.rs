@@ -24,7 +24,7 @@ pub(super) struct View<'a> {
     accesses: Vec<(usize, usize, String)>,
     pub(super) syntax: Vec<(usize, usize)>,
     pub(super) redundant: Vec<usize>,
-    pub(super) assigns: Vec<usize>,
+    pub(super) format: Vec<super::format::Hint>,
     #[serde(skip)]
     text: Arc<str>,
     #[serde(with = "rows")]
@@ -143,14 +143,7 @@ impl View<'_> {
         {
             self.redundant.push(base + n.start_byte());
         }
-        if n.kind() == "variable_declarator"
-            && !n.has_error()
-            && let Some(op) = n.children(&mut n.walk()).find(|x| x.kind() == "=")
-            && body[..op.start_byte()].ends_with(|c: char| !c.is_whitespace())
-            && body[op.end_byte()..].starts_with(|c: char| !c.is_whitespace())
-        {
-            self.assigns.push(base + op.start_byte());
-        }
+        super::format::collect(n, body, base, &mut self.format);
         // A sibling star cannot prove uniqueness if scan skipped an
         // unsupported namespace, type-only star, or commented star.
         if n.kind() == "namespace_export"
@@ -431,7 +424,7 @@ pub(super) fn parse<'a>(
         accesses: vec![],
         syntax: vec![],
         redundant: vec![],
-        assigns: vec![],
+        format: vec![],
         text: text.clone(),
         rows: vec![],
         gap: false,
