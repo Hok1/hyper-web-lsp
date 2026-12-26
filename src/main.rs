@@ -88,7 +88,7 @@ fn load(root: &Path, stats: &mut Stats, _index_only: bool) -> io::Result<Project
     let mut inputs = vec![];
 
     while let Some(dir) = todo.pop() {
-        for entry in fs::read_dir(dir)? {
+        for entry in fs::read_dir(&dir)? {
             let entry = entry?;
             let path = entry.path();
             let ty = entry.file_type()?;
@@ -96,7 +96,9 @@ fn load(root: &Path, stats: &mut Stats, _index_only: bool) -> io::Result<Project
             let name = name.to_string_lossy();
             if ty.is_symlink()
                 || name.starts_with('.')
-                || matches!(&*name, "node_modules" | "target" | "dist" | "build")
+                || matches!(&*name, "node_modules" | "target" | "dist")
+                // Vue views may legitimately be named build inside a source tree.
+                || (name == "build" && !dir.strip_prefix(&root).map_err(|_|invalid())?.iter().any(|part|part=="src"))
             {
                 continue;
             }
