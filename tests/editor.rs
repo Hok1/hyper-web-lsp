@@ -514,6 +514,46 @@ fn project_format_preserves_multiline_literals_and_uses_nearest_data_config() {
             &Cancellation::default(),
         )
     };
+    let wide = "const output = resolveUser(firstName, lastName, emailAddress);";
+    let narrow = r#"{"printWidth":40,"tabWidth":2,"endOfLine":"lf","trailingComma":"all"}"#;
+    let page = format(wide, narrow);
+    let [Entry::Format { edits, .. }] = &page.items[..] else {
+        panic!("missing wrap")
+    };
+    let wrapped = apply_edits(wide, edits).unwrap();
+    assert_eq!(
+        wrapped,
+        "const output = resolveUser(\n  firstName,\n  lastName,\n  emailAddress,\n);"
+    );
+    assert!(format(&wrapped, narrow).items.is_empty());
+    let nested = "function demo() {\nresolveUser(firstName,lastName,emailAddress);\n}";
+    let page = format(nested, narrow);
+    let [Entry::Format { edits, .. }] = &page.items[..] else {
+        panic!()
+    };
+    let fixed = apply_edits(nested, edits).unwrap();
+    assert_eq!(
+        fixed,
+        "function demo() {\n  resolveUser(\n    firstName,\n    lastName,\n    emailAddress,\n  );\n}"
+    );
+    assert!(format(&fixed, narrow).items.is_empty());
+    assert!(format(wide, r#"{"printWidth":80}"#).items.is_empty());
+    assert!(
+        format(
+            "const t = 'user(firstName, lastName, emailAddress)';",
+            narrow
+        )
+        .items
+        .is_empty()
+    );
+    assert!(
+        format(
+            "resolveUser(firstName, /* preserve */ lastName, emailAddress);",
+            narrow
+        )
+        .items
+        .is_empty()
+    );
     let text = "function demo(){\r\nconst name= 'hello';\r\nconst body=\x60a\r\nb\x60;\r\n}";
     let cfg = r#"{"tabWidth":4,"singleQuote":false}"#;
     let page = format(text, cfg);

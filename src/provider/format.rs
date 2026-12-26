@@ -3,6 +3,7 @@ use tree_sitter::Node;
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(super) enum Hint {
+    Arguments(usize, usize, usize),
     Semi(usize),
     Arrow(usize, usize),
     Comma(usize),
@@ -10,6 +11,21 @@ pub(super) enum Hint {
     Space(usize, usize),
     Indent(usize, usize, usize),
     Quote(usize, usize),
+}
+
+fn indent_level(n: Node) -> usize {
+    let mut depth = 0;
+    let mut parent = n.parent();
+    while let Some(p) = parent {
+        if matches!(
+            p.kind(),
+            "statement_block" | "class_body" | "object" | "interface_body"
+        ) {
+            depth += 1;
+        }
+        parent = p.parent();
+    }
+    depth
 }
 
 pub(super) fn collect(n: Node, body: &str, base: usize, out: &mut Vec<Hint>) {
@@ -32,6 +48,21 @@ pub(super) fn collect(n: Node, body: &str, base: usize, out: &mut Vec<Hint>) {
             }
         }
         newlines(body, base, end, b, out);
+    }
+    // A flat argument list of atoms has no internal punctuation or
+    // comments to preserve. All other lists retain ordinary spacing hints.
+    if n.kind() == "arguments"
+        && n.named_child_count() > 1
+        && n.parent().is_some_and(|p| p.kind() == "call_expression")
+        && n.start_position().row == n.end_position().row
+        && n.named_children(&mut n.walk()).all(|v| {
+            matches!(
+                v.kind(),
+                "identifier" | "number" | "true" | "false" | "null"
+            )
+        })
+    {
+        out.push(Hint::Arguments(base + a, base + b, indent_level(n)));
     }
     if n.kind() == "arrow_function"
         && let Some(param) = n
@@ -62,17 +93,7 @@ pub(super) fn collect(n: Node, body: &str, base: usize, out: &mut Vec<Hint>) {
         n.kind(),
         "statement_block" | "class_body" | "object" | "interface_body"
     ) {
-        let mut depth = 1;
-        let mut parent = n.parent();
-        while let Some(p) = parent {
-            if matches!(
-                p.kind(),
-                "statement_block" | "class_body" | "object" | "interface_body"
-            ) {
-                depth += 1;
-            }
-            parent = p.parent();
-        }
+        let depth = indent_level(n) + 1;
         for child in n.children(&mut n.walk()) {
             let at = child.start_byte();
             if let Some(line) = body[..at].rfind('\n').map(|i| i + 1)
@@ -115,6 +136,7 @@ pub(super) struct Rules {
     semi: Option<bool>,
     arrow_parens: Option<String>,
     trailing_comma: Option<String>,
+    print_width: Option<usize>,
     tab_width: Option<usize>,
     use_tabs: Option<bool>,
     single_quote: Option<bool>,
@@ -159,7 +181,7 @@ pub(super) fn rules(
                 return Err(Status::Unsupported);
             }
             let r: Rules = serde_json::from_value(config).map_err(|_| Status::Unsupported)?;
-            if r.tab_width.is_some_and(|w| !(1..=32).contains(&w)) {
+            if r.print_width == Some(0) || r.tab_width.is_some_and(|w| !(1..=32).contains(&w)) {
                 return Err(Status::Unsupported);
             }
             return Ok(r);
@@ -192,11 +214,53 @@ pub(super) fn edits(
         return Err(Status::Unsupported);
     }
     let mut patches = Vec::new();
+    let mut wrapped_until = 0;
     for hint in hints {
         if c.cancelled() {
             return Err(Status::Cancelled);
         }
         let (a, b, value) = match *hint {
+            Hint::Arguments(a, b, depth) => {
+                let Some(width) = rules.print_width else {
+                    continue;
+                };
+                let start = text[..a].rfind('\n').map_or(0, |i| i + 1);
+                let end = text[b..].find(['\r', '\n']).map_or(text.len(), |i| b + i);
+                if text[start..end]
+                    .chars()
+                    .take(width.saturating_add(1))
+                    .count()
+                    <= width
+                    || !text[b..end].trim().is_empty() && text[b..end].trim() != ";"
+                {
+                    continue;
+                }
+                let indent = unit.repeat(depth);
+                let inner = text[a + 1..b - 1].trim_end();
+                let trailing =
+                    inner.ends_with(',') || rules.trailing_comma.as_deref() == Some("all");
+                let mut value = String::from("(");
+                for (idx, arg) in inner.trim_end_matches(',').split(',').enumerate() {
+                    if c.cancelled() {
+                        return Err(Status::Cancelled);
+                    }
+                    if idx > 0 {
+                        value.push(',');
+                    }
+                    value.push_str(newline);
+                    value.push_str(&indent);
+                    value.push_str(&unit);
+                    value.push_str(arg.trim());
+                }
+                if trailing {
+                    value.push(',');
+                }
+                value.push_str(newline);
+                value.push_str(&indent);
+                value.push(')');
+                (a, b, value)
+            }
+            Hint::Space(a, _) if a < wrapped_until => continue,
             Hint::Semi(at) if rules.semi == Some(true) => (at, at, ";".into()),
             Hint::Comma(at) if matches!(rules.trailing_comma.as_deref(), Some("all" | "es5")) => {
                 (at, at, ",".into())
@@ -242,6 +306,9 @@ pub(super) fn edits(
             end: position(text, b).map_err(|_| Status::Error)?,
         };
         if selection.is_none_or(|s| s.start <= range.start && range.end <= s.end) {
+            if matches!(hint, Hint::Arguments(..)) {
+                wrapped_until = b;
+            }
             patches.push((a, b, value))
         }
     }
