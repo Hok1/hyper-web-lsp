@@ -565,3 +565,78 @@ fn aaw_style_safe_statement_boundaries() {
         "const f = (x) => x;\nconst obj = {\n  name: \"ok\",\n};\n"
     );
 }
+
+#[test]
+fn workspace_interface_completion_tracks_package_exports() {
+    let root = "file:///fixture/";
+    let uri = "file:///fixture/src/app.ts";
+    let text = "import type {User} from '@app/ui'; const user:User=data;user.na";
+    for (manifest, extra, found) in [
+        (
+            r#"{"name":"@app/ui","exports":{".":{"types":"./api.ts"}}}"#,
+            false,
+            true,
+        ),
+        (
+            r#"{"name":"@app/ui","exports":{"./private":"./api.ts"},"types":"api.ts"}"#,
+            false,
+            false,
+        ),
+        (r#"{"name":"@app/ui","types":"api.ts"}"#, true, false),
+        (
+            r#"{"name":"@app/ui","types":"../private/api.ts"}"#,
+            false,
+            false,
+        ),
+    ] {
+        let files = [
+            ("src/app.ts", text),
+            ("package.json", r#"{"workspaces":["packages/*"]}"#),
+            ("packages/ui/package.json", manifest),
+            ("packages/ui/api.ts", "export {User} from './user'"),
+            ("packages/ui/user.ts", "export interface User {name:string}"),
+            (
+                "packages/private/api.ts",
+                "export interface User {nasty:number}",
+            ),
+            (
+                "packages/other/package.json",
+                if extra {
+                    r#"{"name":"@app/ui","types":"missing.ts"}"#
+                } else {
+                    "{}"
+                },
+            ),
+        ]
+        .into_iter()
+        .map(|(path, s)| (format!("{root}{path}"), s.into()))
+        .collect();
+        let p = create_provider(
+            Arc::new(MemoryHost::new(root, 4_000_000, 7, files)),
+            serde_json::json!({"rootUri":root}),
+        );
+        let h = p.attach("W", serde_json::json!({}), 1_000_000).unwrap();
+        let e = Editor::new(&h, "S", &|| 1, Some(&p));
+        let page = e.run(
+            e.query(
+                "package",
+                Some(Document {
+                    uri: uri.into(),
+                    version: 1,
+                }),
+                Action::Completion {
+                    position: position(text, text.len()).unwrap(),
+                    trigger: None,
+                },
+                10,
+            ),
+            &Cancellation::default(),
+        );
+        assert_eq!(page.status, Status::Partial);
+        if found {
+            assert!(matches!(&page.items[..],[Entry::Completion{label,..}] if label=="name"));
+        } else {
+            assert!(page.items.is_empty());
+        }
+    }
+}
