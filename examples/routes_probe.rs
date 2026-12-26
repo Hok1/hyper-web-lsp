@@ -96,6 +96,22 @@ fn signature(routes: &[Route]) -> u64 {
     hash.finish()
 }
 
+struct Manifest(Files);
+impl shared::WorkspaceFiles for Manifest {
+    fn visit(&self, c: &Cancellation, f: &mut dyn FnMut(&str) -> Result<()>) -> Result<()> {
+        for uri in self.0.keys() {
+            if c.cancelled() {
+                return Err(Error::Cancelled);
+            }
+            f(uri)?;
+        }
+        Ok(())
+    }
+    fn read(&self, uri: &str) -> Result<Arc<str>> {
+        self.0.get(uri).cloned().ok_or(Error::Denied)
+    }
+}
+
 fn main() {
     let args: Vec<_> = std::env::args().collect();
     let root = Path::new(&args[1]).canonicalize().unwrap();
@@ -103,7 +119,7 @@ fn main() {
     let mode = args[2].as_str();
     let group = args[3].as_str();
     let disk = matches!(mode, "cached" | "cached-edit");
-    assert!(matches!(mode, "shared" | "legacy") || disk);
+    assert!(matches!(mode, "shared" | "legacy" | "manifest") || disk);
     assert!(matches!(
         group,
         "file" | "full" | "js" | "ts" | "vue" | "sample"
@@ -138,7 +154,15 @@ fn main() {
     let budget = Arc::new(Budget::new(100_000_000));
     let start = Instant::now();
     let mut shared = None;
-    let provider = if mode == "shared" || disk {
+    let provider = if mode == "manifest" {
+        let rt = Runtime::new("W1", base.as_str(), budget.clone()).unwrap();
+        let handle = rt
+            .session("S1")
+            .unwrap()
+            .handle_with_files(Arc::new(Manifest(files)));
+        assert!(handle.list().is_empty());
+        create_provider(handle.host, json!({"rootUri":base.as_str()}))
+    } else if mode == "shared" || disk {
         let rt = if disk {
             #[cfg(all(windows, feature = "persistent"))]
             {
@@ -191,7 +215,7 @@ fn main() {
     }
     let mut update_us = None;
     if let Some(change) = edit
-        && mode != "cached"
+        && !matches!(mode, "cached" | "manifest")
     {
         assert!(first.iter().any(|f| f.uri == api
             && f.method == "GET"

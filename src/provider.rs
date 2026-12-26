@@ -249,7 +249,12 @@ impl WebProvider {
         };
         let mut project = Project::at(self.root.clone().ok_or(Status::Error)?);
         let mut left = cap;
-        let mut uris = h.list();
+        if r.operation == Operation::Routes
+            && let Some(page) = self.manifest_routes(h, r, c, cap)?
+        {
+            return Ok(page);
+        }
+        let (mut uris, manifest) = inventory(h, &r.session_id, r.revision, c)?;
         if let Some(doc) = &r.document {
             uris.push(doc.uri.clone())
         }
@@ -392,7 +397,7 @@ impl WebProvider {
         if generation != cache.generation {
             return Err(Status::Stale);
         }
-        if self.shared.is_none() {
+        if self.shared.is_none() && !manifest {
             cache.snapshot = Some((r.session_id.clone(), project, lease));
         }
         Ok(result)
@@ -403,3 +408,153 @@ mod hosted;
 mod shared_web;
 pub use shared_web::WebAnalysis;
 mod editor;
+
+// A bound C2 handle lists only resident inputs via list(). Never silently
+// substitute that subset after a traversal has already yielded a member.
+fn inventory(
+    h: &Handle,
+    session: &str,
+    revision: u64,
+    c: &Cancellation,
+) -> std::result::Result<(Vec<String>, bool), Status> {
+    let mut uris = Vec::new();
+    let result = h.visit_files(session, revision, c, &mut |uri| {
+        if c.cancelled() {
+            return Err(Error::Cancelled);
+        }
+        uris.push(uri.to_owned());
+        Ok(())
+    });
+    match result {
+        Ok(()) => Ok((uris, true)),
+        Err(Error::Unavailable) if uris.is_empty() => Ok((h.list(), false)),
+        Err(Error::Cancelled) => Err(Status::Cancelled),
+        Err(Error::Stale | Error::Denied) => Err(Status::Stale),
+        Err(Error::BudgetExceeded) => Err(Status::BudgetExceeded),
+        Err(_) => Err(Status::Error),
+    }
+}
+
+impl WebProvider {
+    // C2 manifests are sorted and unique. Retain only one source and the
+    // requested page. Continue through the tail for coverage and cursor checks.
+    fn manifest_routes(
+        &self,
+        h: &Handle,
+        r: &Request,
+        c: &Cancellation,
+        cap: usize,
+    ) -> std::result::Result<Option<Value>, Status> {
+        use serde_json::json;
+        let root = self.root.as_ref().ok_or(Status::Error)?;
+        let mut key = r.clone();
+        key.cursor = None;
+        key.request_id.clear();
+        let mut stamp = self
+            .cursor_key
+            .hash_one(serde_json::to_string(&key).map_err(|_| Status::Error)?);
+        let offset = match &r.cursor {
+            None => 0,
+            Some(raw) => raw
+                .split_once('-')
+                .and_then(|(_, v)| v.parse::<usize>().ok())
+                .ok_or(Status::Stale)?,
+        };
+        let end = offset.saturating_add(r.limit.unwrap_or(50).clamp(1, 200));
+        let mut items = Vec::new();
+        let mut total = 0;
+        let mut gap = false;
+        let mut dynamic = false;
+        let mut visited = false;
+        let result = h.visit_files(&r.session_id, r.revision, c, &mut |uri| {
+            visited = true;
+            if c.cancelled() {
+                return Err(Error::Cancelled);
+            }
+            let mut one = Project::at(root.clone());
+            let path = one.relative(uri).ok_or(Error::Denied)?;
+            if !matches!(
+                path.rsplit('.').next(),
+                Some("ts" | "js" | "tsx" | "jsx" | "vue")
+            ) {
+                return Ok(());
+            }
+            let snap = h.read(&r.session_id, uri)?;
+            if snap.revision != r.revision {
+                return Err(Error::Stale);
+            }
+            if snap.text.len().saturating_mul(8).saturating_add(1024) > cap {
+                return Err(Error::BudgetExceeded);
+            }
+            stamp = self
+                .cursor_key
+                .hash_one((stamp, uri, snap.version, &snap.text));
+            // Match the legacy route projection: a syntax gap matters until
+            // coverage is already partial. Always inspect possible call sites.
+            if (gap || dynamic) && !crate::http::may_call(&snap.text) {
+                return Ok(());
+            }
+            one.put(&path, &snap.text);
+            let file = one.files.get(&path).ok_or(Error::Invalid)?;
+            gap |= file.incomplete;
+            for (method, url, start, len, exact) in &file.calls {
+                if c.cancelled() {
+                    return Err(Error::Cancelled);
+                }
+                if !crate::http::matches_query(url, r.query.as_deref().unwrap_or("")) {
+                    continue;
+                }
+                dynamic |= !exact;
+                if (offset..end).contains(&total) {
+                    items.push(Route {
+                        workspace_id: r.workspace_id.clone(),
+                        revision: r.revision,
+                        method: method.clone(),
+                        direction: Direction::Call,
+                        path: url.clone(),
+                        confidence: if *exact {
+                            Confidence::Exact
+                        } else {
+                            Confidence::Inferred
+                        },
+                        uri: uri.into(),
+                        range: Range {
+                            start: position(&snap.text, *start)?,
+                            end: position(&snap.text, start + len)?,
+                        },
+                    });
+                }
+                total += 1;
+            }
+            Ok(())
+        });
+        match result {
+            Ok(()) => {}
+            Err(Error::Unavailable) if !visited => return Ok(None),
+            Err(Error::Cancelled) => return Err(Status::Cancelled),
+            Err(Error::BudgetExceeded) => return Err(Status::BudgetExceeded),
+            Err(Error::Stale | Error::Denied | Error::Missing) => return Err(Status::Stale),
+            Err(_) => return Err(Status::Error),
+        }
+        if c.cancelled() {
+            return Err(Status::Cancelled);
+        }
+        if h.revision() != r.revision
+            || r.cursor
+                .as_ref()
+                .is_some_and(|raw| *raw != format!("{stamp}-{offset}"))
+        {
+            return Err(Status::Stale);
+        }
+        let reason = if dynamic {
+            Some("dynamic route or method")
+        } else if gap {
+            Some("incomplete syntax or traversal limit")
+        } else {
+            None
+        };
+        Ok(Some(
+            json!({"status":if reason.is_some(){"partial"}else{"ok"},"complete":reason.is_none(),"reason":reason,"items":items,"nextCursor":(total>end).then(||format!("{stamp}-{end}"))}),
+        ))
+    }
+}

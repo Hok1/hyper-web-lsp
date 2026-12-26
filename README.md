@@ -90,3 +90,9 @@ cargo test --workspace --locked --offline
 使用 Core Editor::new 并传入已 attach 的 WebProvider。宿主按会话维持绑定，编辑前调用 revalidate 和 apply_edits。Web 不写文件。通过 cargo test --locked --offline --test editor 复核。
 
 当前范围包括脚本顶层声明前缀补全、简单直调函数的签名及参数位置、顶层多余分号提示与删除、变量声明等号两侧均无空白时的内置空格规则。选区外不修改，原文坐标按 UTF-16 计算。返回 Partial 标明有限覆盖。尚未覆盖跨模块类型推断、模板内补全、项目诊断和外部格式化配置。
+
+### C2 授权清单
+
+宿主同步后调用 session.handle_with_files(files)，将所得 handle.host.clone() 传给 create_provider，再由 attach 得到同绑定的查询句柄。revision 或授权变化后重新绑定。清单按规范 URI 排序且唯一，读入前验证授权。中途遍历失败时丢弃整页。旧宿主使用 list，清单宿主应避免将遍历启动失败表示成旧接口专用的 Unavailable。
+
+清单 HTTP 查询按文件处理，仅收集当前页。即使已满页仍检查后续动态调用与语法缺口。清单模式不会缓存第二份项目，翻页需再次遍历。普通导航仍需要项目语义工作集，反向关系仍需保存候选模块，租约不足时尚未实现分批重试。

@@ -805,3 +805,134 @@ fn saved_batch_feeds_provider_after_release_and_reopen() {
     assert_eq!(budget.in_use(), 0);
     std::fs::remove_dir_all(path).unwrap();
 }
+
+#[test]
+fn nonresident_sources_in_routes_and_reverse_discovery() {
+    struct Files;
+    impl shared::WorkspaceFiles for Files {
+        fn visit(&self, _: &Cancellation, f: &mut dyn FnMut(&str) -> Result<()>) -> Result<()> {
+            f("file:///fixture/b.ts")?;
+            f("file:///fixture/c.ts")
+        }
+        fn read(&self, uri: &str) -> Result<Arc<str>> {
+            match uri {
+                "file:///fixture/b.ts" => {
+                    Ok("import {Api} from './a';class B implements Api{}".into())
+                }
+                "file:///fixture/c.ts" => Ok("fetch('/batch/page')".into()),
+                _ => Err(Error::Denied),
+            }
+        }
+    }
+    let rt = Runtime::new("W", ROOT, Arc::new(Budget::new(8_000_000))).unwrap();
+    rt.apply(&[saved("export interface Api {}")]).unwrap();
+    let session = rt.session("A").unwrap();
+    let h = session.handle_with_files(Arc::new(Files));
+    let p = hyper_web_lsp::create_provider(h.host.clone(), json!({"rootUri":ROOT}));
+    let h = p.attach("W", json!({}), 1_000_000).unwrap();
+    let c = Cancellation::default();
+    let page = p.routes_page(&h, &route_request(&h, "/batch"), &c).unwrap();
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].path, "/batch/page");
+    let generation = || h.revision();
+    let view = Hosted::new(&h, "A", &generation, Some(&p));
+    let q = view.query(
+        "q",
+        Document {
+            uri: URI.into(),
+            version: 1,
+        },
+        None,
+        20,
+    );
+    let links = view.relations(&q, &c);
+    assert_eq!(links.items.len(), 1);
+    assert_eq!(links.items[0].target.document.uri, "file:///fixture/b.ts");
+    assert_eq!(session.handle().list().len(), 1);
+    rt.apply(&[saved("export interface Other{}")]).unwrap();
+    assert_eq!(view.relations(&q, &c).status, Status::Stale);
+}
+
+#[test]
+fn manifest_routes_hold_only_the_current_page() {
+    struct Files;
+    impl shared::WorkspaceFiles for Files {
+        fn visit(&self, _: &Cancellation, f: &mut dyn FnMut(&str) -> Result<()>) -> Result<()> {
+            for i in 1..=251 {
+                f(&format!("{ROOT}{i:03}.ts"))?;
+            }
+            Ok(())
+        }
+        fn read(&self, uri: &str) -> Result<Arc<str>> {
+            let name = uri.strip_prefix(ROOT).unwrap().strip_suffix(".ts").unwrap();
+            Ok(format!("fetch('/api/{name}');").into())
+        }
+    }
+    let rt = Runtime::new("W", ROOT, Arc::new(Budget::new(1_000_000))).unwrap();
+    let h = rt.session("A").unwrap().handle_with_files(Arc::new(Files));
+    let p = hyper_web_lsp::create_provider(h.host.clone(), json!({"rootUri":ROOT}));
+    let h = p.attach("W", json!({}), 100_000).unwrap();
+    let mut req = route_request(&h, "/api");
+    let c = Cancellation::default();
+    let first = p.routes_page(&h, &req, &c).unwrap();
+    assert_eq!(first.items.len(), 200);
+    req.cursor = first.next_cursor;
+    let last = p.routes_page(&h, &req, &c).unwrap();
+    assert_eq!(last.items.len(), 51);
+    assert_eq!(last.items[0].path, "/api/201");
+    assert_eq!(last.items[50].path, "/api/251");
+    req.query = Some("/another".into());
+    assert!(matches!(p.routes_page(&h, &req, &c), Err(Status::Stale)));
+}
+
+#[test]
+fn manifest_tail_preserves_partial_and_discards_failed_traversals() {
+    struct Tail(&'static str, bool);
+    impl shared::WorkspaceFiles for Tail {
+        fn visit(&self, _: &Cancellation, f: &mut dyn FnMut(&str) -> Result<()>) -> Result<()> {
+            f(URI)?;
+            if self.1 {
+                return Err(Error::Unavailable);
+            }
+            f("file:///fixture/b.ts")
+        }
+        fn read(&self, uri: &str) -> Result<Arc<str>> {
+            Ok(if uri == URI {
+                "fetch('/first')"
+            } else {
+                self.0
+            }
+            .into())
+        }
+    }
+    for (text, failure) in [
+        ("const bad = ;", false),
+        ("fetch('/late',{method:verb})", false),
+        ("", true),
+    ] {
+        let rt = Runtime::new("W", ROOT, Arc::new(Budget::new(1_000_000))).unwrap();
+        let h = rt
+            .session("A")
+            .unwrap()
+            .handle_with_files(Arc::new(Tail(text, failure)));
+        let p = hyper_web_lsp::create_provider(h.host, json!({"rootUri":ROOT}));
+        let h = p.attach("W", json!({}), 100_000).unwrap();
+        let c = Cancellation::default();
+        let mut req = route_request(&h, "/");
+        req.limit = Some(1);
+        let first = p.routes_page(&h, &req, &c);
+        if failure {
+            assert!(first.is_err());
+            continue;
+        }
+        let page = first.unwrap();
+        assert_eq!(page.status, Status::Partial);
+        assert!(!page.complete);
+        assert_eq!(page.items[0].path, "/first");
+        if text.starts_with("fetch") {
+            req.cursor = Some(page.next_cursor.unwrap());
+            let next = p.routes_page(&h, &req, &c).unwrap();
+            assert_eq!(next.items[0].method, "ANY");
+        }
+    }
+}
