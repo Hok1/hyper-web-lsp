@@ -38,7 +38,7 @@ impl WebAnalysis {
         }
         let spec = Analysis {
             provider: "web".into(),
-            version: 14,
+            version: 15,
             config: serde_json::json!([scope, root, "ts-tsx-vue"]).to_string(),
         };
         let parses = Arc::new(AtomicUsize::default());
