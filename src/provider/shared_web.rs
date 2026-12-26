@@ -9,6 +9,8 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
+pub(super) const FACT_VERSION: u32 = 16;
+
 pub struct WebAnalysis {
     spec: Analysis,
     scope: String,
@@ -38,7 +40,7 @@ impl WebAnalysis {
         }
         let spec = Analysis {
             provider: "web".into(),
-            version: 15,
+            version: FACT_VERSION,
             config: serde_json::json!([scope, root, "ts-tsx-vue"]).to_string(),
         };
         let parses = Arc::new(AtomicUsize::default());

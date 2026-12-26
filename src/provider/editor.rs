@@ -18,7 +18,7 @@ impl EditorProvider for WebProvider {
             language: "web".into(),
             major: 1,
             config: "ts-tsx-vue".into(),
-            index_version: 15,
+            index_version: super::shared_web::FACT_VERSION.into(),
             operations: vec![
                 Kind::Completion,
                 Kind::SignatureHelp,
