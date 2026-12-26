@@ -29,6 +29,8 @@ pub(super) struct View<'a> {
     pub(super) mismatches: Vec<(usize, usize, String)>,
     #[serde(skip)]
     check_initializers: bool,
+    #[serde(skip)]
+    script_origin: Option<Position>,
     pub(super) format: Vec<super::format::Hint>,
     #[serde(skip)]
     text: Arc<str>,
@@ -107,10 +109,29 @@ fn heritage_name(ty: Node, body: &str) -> Option<String> {
 }
 impl View<'_> {
     fn span(&self, n: Node, base: usize) -> std::result::Result<Range, Status> {
-        let at = |i| position(&self.text, i).map_err(|_| Status::Error);
+        // Tree-sitter columns are bytes, not UTF-16. Reuse only the row
+        // and the line start, then let Core count UTF-16 within that line.
+        let origin = self.script_origin.as_ref().ok_or(Status::Error)?;
+        let at = |i: usize, point: tree_sitter::Point| {
+            let line_start = if point.row == 0 {
+                base
+            } else {
+                (base + i).checked_sub(point.column).ok_or(Status::Error)?
+            };
+            let mut pos = position(
+                self.text.get(line_start..).ok_or(Status::Error)?,
+                base + i - line_start,
+            )
+            .map_err(|_| Status::Error)?;
+            pos.line += origin.line + point.row as u32;
+            if point.row == 0 {
+                pos.character += origin.character;
+            }
+            Ok(pos)
+        };
         Ok(Range {
-            start: at(base + n.start_byte())?,
-            end: at(base + n.end_byte())?,
+            start: at(n.start_byte(), n.start_position())?,
+            end: at(n.end_byte(), n.end_position())?,
         })
     }
     fn visit(
@@ -512,6 +533,7 @@ pub(super) fn parse<'a>(
         redundant: vec![],
         mismatches: Vec::new(),
         check_initializers: false,
+        script_origin: None,
         format: vec![],
         text: text.clone(),
         rows: vec![],
@@ -557,6 +579,7 @@ pub(super) fn parse<'a>(
     let mut syntax_gap = false;
     for (base, body, typed) in blocks {
         view.scripts.push((base, base + body.len()));
+        view.script_origin = Some(position(&text, base).map_err(|_| Status::Error)?);
         if c.cancelled() {
             return Err(Status::Cancelled);
         }
