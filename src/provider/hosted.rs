@@ -618,6 +618,12 @@ impl WebProvider {
             files.dedup();
             let mut pending = BTreeMap::new();
 
+            let is_package = |key: &str| {
+                matches!(scope, Search::Members)
+                    && (key == "package.json"
+                        || key.ends_with("/package.json")
+                        || key == "pnpm-workspace.yaml")
+            };
             for other in files {
                 if c.cancelled() {
                     return Err(Status::Cancelled);
@@ -631,7 +637,8 @@ impl WebProvider {
                 if key.split('/').any(|part| part == "node_modules") || other.contains(['?', '#']) {
                     continue;
                 }
-                if key != "tsconfig.json"
+                if !is_package(&key)
+                    && key != "tsconfig.json"
                     && !matches!(
                         key.rsplit('.').next(),
                         Some("ts" | "tsx" | "js" | "jsx" | "vue")
@@ -648,6 +655,15 @@ impl WebProvider {
             // a barrel already visited during reverse discovery.
             let mut reverse = pending.keys().cloned().collect::<Vec<_>>().into_iter();
             let mut queue = std::collections::VecDeque::from(["tsconfig.json".to_owned()]);
+            if matches!(scope, Search::Members) {
+                queue.extend(["package.json".to_owned(), "pnpm-workspace.yaml".to_owned()]);
+                queue.extend(
+                    pending
+                        .keys()
+                        .filter(|key| key.ends_with("/package.json"))
+                        .cloned(),
+                );
+            }
             let mut initial = true;
             loop {
                 if c.cancelled() {
@@ -690,8 +706,13 @@ impl WebProvider {
                 let Some(other) = pending.get(&key).cloned() else {
                     continue;
                 };
+                if let Some(dir) = key.strip_suffix("/package.json")
+                    && !project.workspace_dir(dir)
+                {
+                    continue;
+                }
                 let Ok(data) = h.read(&s.session_id, &other) else {
-                    if manifest {
+                    if manifest || is_package(&key) {
                         return Err(Status::Stale);
                     }
                     continue;
@@ -708,10 +729,13 @@ impl WebProvider {
                 pending.remove(&key);
                 let cost = data.text.len().saturating_mul(16).saturating_add(4096);
                 if cost > budget {
+                    if is_package(&key) {
+                        return Err(Status::BudgetExceeded);
+                    }
                     continue;
                 }
                 budget -= cost;
-                if key == "tsconfig.json" {
+                if key == "tsconfig.json" || is_package(&key) {
                     project.put(&key, &data.text)
                 } else {
                     let mut parsed = load(&other, data.text.clone())?;

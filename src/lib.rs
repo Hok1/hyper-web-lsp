@@ -337,6 +337,15 @@ impl Project {
     fn modules(&self, path: &str, spec: &str, types: bool) -> Vec<String> {
         self.candidates(path, spec, types, None)
     }
+    fn workspace_dir(&self, dir: &str) -> bool {
+        self.patterns.iter().any(|p| {
+            dir == p
+                || p.strip_suffix('*').is_some_and(|prefix| {
+                    dir.strip_prefix(prefix)
+                        .is_some_and(|tail| !tail.contains('/'))
+                })
+        })
+    }
     fn candidates(
         &self,
         path: &str,
@@ -373,20 +382,30 @@ impl Project {
             }
         }
         if paths.is_empty() && !spec.starts_with('.') {
+            let mut package_found = false;
             for (dir, pkg) in &self.packages {
-                if pkg["name"] != spec
-                    || !self.patterns.iter().any(|p| {
-                        dir == p
-                            || p.strip_suffix('*').is_some_and(|prefix| {
-                                dir.strip_prefix(prefix)
-                                    .is_some_and(|tail| !tail.contains('/'))
-                            })
-                    })
-                {
+                if pkg["name"] != spec || !self.workspace_dir(dir) {
                     continue;
                 }
+                // Hosted completion requires one package owner even when a
+                // duplicate workspace has no readable entry file.
+                let hosted_types = available.is_some() && types;
+                if hosted_types && package_found {
+                    return Vec::new();
+                }
+                package_found = true;
                 let root = &pkg["exports"]["."];
-                let entry = if types {
+                let entry = if hosted_types && pkg.get("exports").is_some() {
+                    let exports = &pkg["exports"];
+                    let target = exports.get(".").unwrap_or(exports);
+                    let Some(entry) = target["types"].as_str().or_else(|| target.as_str()) else {
+                        continue;
+                    };
+                    if !entry.starts_with("./") {
+                        continue;
+                    }
+                    entry
+                } else if types {
                     root["types"]
                         .as_str()
                         .or(pkg["types"].as_str())
@@ -400,6 +419,9 @@ impl Project {
                         .or(pkg["main"].as_str())
                         .unwrap_or("index")
                 };
+                if hosted_types && (entry.starts_with('/') || entry.contains(['\\', ':', '*'])) {
+                    continue;
+                }
                 if !entry.split('/').any(|x| x == "..") {
                     paths.push(format!("{dir}/{entry}"))
                 }
