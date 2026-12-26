@@ -289,9 +289,12 @@ fn compact_budget_fails_closed() {
     let rt = Runtime::new("W", ROOT, budget.clone()).unwrap();
     let web = WebAnalysis::install(&rt, ROOT, 8192).unwrap();
     let (p, h) = connect(&rt, &web, "A");
+    // Leave room for the attached slice and Core slot, but not a live projection.
+    let peer = budget.reserve(2_000_000 - 1_000_000 - 8192).unwrap();
     // A small source with many rows can exceed the output allowance.
     rt.apply(&[saved(&"class A{}\n".repeat(8))]).unwrap();
     assert_eq!(symbols(&p, &h, "A").status, Status::BudgetExceeded);
+    drop(peer);
     assert_eq!(budget.in_use(), 0);
     rt.apply(&[saved("class Single{}")]).unwrap();
     assert_eq!(symbols(&p, &h, "A").items[0].name, "Single");
@@ -855,9 +858,11 @@ fn nonresident_sources_in_routes_and_reverse_discovery() {
         }
         fn read(&self, uri: &str) -> Result<Arc<str>> {
             match uri {
-                "file:///fixture/b.ts" => {
-                    Ok("import {Api} from './a';class B implements Api{}".into())
-                }
+                "file:///fixture/b.ts" => Ok(format!(
+                    "/*{}*/import {{Api}} from './a';class B implements Api{{}}",
+                    "x".repeat(150_000)
+                )
+                .into()),
                 "file:///fixture/c.ts" => Ok("fetch('/batch/page')".into()),
                 _ => Err(Error::Denied),
             }
@@ -1080,4 +1085,116 @@ fn vue_declaration_ranges_match_core_across_script_blocks() {
             position(&src, i + src[i..].find('}').unwrap() + 1).unwrap()
         );
     }
+}
+
+#[test]
+fn desktop_large_source_tail_is_visible_across_entry_points() {
+    use hyper_lsp_core::editor::{Action, Editor, Entry, Scope};
+    let budget = Arc::new(Budget::new(100_000_000));
+    let rt = Runtime::new("W", ROOT, budget.clone()).unwrap();
+    let web = WebAnalysis::install(&rt, ROOT, 2_000_000).unwrap();
+    let (p, h) = connect(&rt, &web, "A");
+    let text = format!(
+        "/*{}*/\r\nexport function tailUser(){{}}\r\ntailUser();fetch('/tail');const bad:number='x';",
+        "a".repeat(2_000_000)
+    );
+    rt.apply(&[saved(&text)]).unwrap();
+    let doc = Document {
+        uri: URI.into(),
+        version: h.read("A", URI).unwrap().version,
+    };
+    let c = Cancellation::default();
+    let gen_id = || h.revision();
+    let editor = Editor::new(&h, "A", &gen_id, Some(&p));
+    let pos = Position {
+        line: 2,
+        character: 4,
+    };
+    let ask = |action| editor.run(editor.query("large", Some(doc.clone()), action, 20), &c);
+    let page = ask(Action::Completion {
+        position: pos,
+        trigger: None,
+    });
+    assert!(
+        page.items
+            .iter()
+            .any(|i| matches!(i,Entry::Completion{label,..} if label=="tailUser")),
+        "{:?}",
+        page.status
+    );
+    let page = ask(Action::Diagnostics(Scope::File));
+    assert!(
+        page.items.iter().any(
+            |i| matches!(i,Entry::Diagnostic{rule,..} if rule=="web.incompatible-initializer")
+        )
+    );
+    let hosted = Hosted::new(&h, "A", &gen_id, Some(&p));
+    assert_eq!(
+        hosted
+            .structure(&hosted.query("large", doc.clone(), None, 20), &c)
+            .items[0]
+            .selection
+            .start
+            .line,
+        1
+    );
+    let req:Request=serde_json::from_value(json!({"contract":"H1","workspaceId":"W","revision":h.revision(),"sessionId":"A","requestId":"def","operation":"definition","document":doc,"position":pos})).unwrap();
+    assert_eq!(
+        collect(&p, &h, &req, &c)
+            .direct(&req)
+            .unwrap()
+            .range
+            .start
+            .line,
+        1
+    );
+    assert_eq!(
+        p.routes_page(&h, &route_request(&h, "/tail"), &c)
+            .unwrap()
+            .items[0]
+            .path,
+        "/tail"
+    );
+    assert_eq!(web.parses(), 1);
+    eprintln!(
+        "large source peak={} retained={}",
+        budget.peak(),
+        budget.in_use()
+    );
+}
+
+#[test]
+fn dense_live_projection_survives_a_small_fact_slot() {
+    let budget = Arc::new(Budget::new(100_000_000));
+    let rt = Runtime::new("W", ROOT, budget.clone()).unwrap();
+    let web = WebAnalysis::install(&rt, ROOT, 2_000_000).unwrap();
+    let (p, h) = connect(&rt, &web, "A");
+    let mut text = (0..3000)
+        .map(|i| format!("export const value{i}=1;\n"))
+        .collect::<String>();
+    text.push_str("fetch('/dense');");
+    rt.apply(&[saved(&text)]).unwrap();
+    let c = Cancellation::default();
+    let g = || h.revision();
+    let v = Hosted::new(&h, "A", &g, Some(&p));
+    let q = v.query(
+        "large",
+        Document {
+            version: h.read("A", URI).unwrap().version,
+            uri: URI.into(),
+        },
+        None,
+        20,
+    );
+    assert_eq!(v.structure(&q, &c).items.len(), 20);
+    assert_eq!(
+        p.routes_page(&h, &route_request(&h, "/dense"), &c)
+            .unwrap()
+            .items[0]
+            .path,
+        "/dense"
+    );
+    assert_eq!(budget.in_use(), 0);
+    c.cancel();
+    assert_eq!(v.structure(&q, &c).status, Status::Cancelled);
 }

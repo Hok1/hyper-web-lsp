@@ -13,10 +13,13 @@ pub struct WebAnalysis {
     spec: Analysis,
     scope: String,
     root: String,
+    working_bytes: usize,
     parses: Arc<AtomicUsize>,
 }
 pub(super) struct Binding {
     pub session: Arc<Session>,
+    working_bytes: usize,
+    parses: Arc<AtomicUsize>,
     spec: Analysis,
 }
 
@@ -45,12 +48,8 @@ impl WebAnalysis {
             if crate::Project::at(url.clone()).relative(uri).is_none() {
                 return Err(Error::Denied);
             }
-            let scratch = text.len().saturating_mul(16).saturating_add(4096);
-            let limit = working_bytes
-                .checked_sub(scratch)
-                .ok_or(Error::BudgetExceeded)?;
             let mut file = crate::File::default();
-            let view = hosted::parse(uri, text.into(), c, &workspace, Some((&mut file, &counter)))
+            let view = hosted::parse(uri, text, c, &workspace, Some((&mut file, &counter)))
                 .map_err(|e| match e {
                     Status::Cancelled => Error::Cancelled,
                     _ => Error::Invalid,
@@ -58,6 +57,22 @@ impl WebAnalysis {
             if c.cancelled() {
                 return Err(Error::Cancelled);
             }
+            // Core owns the borrowed source. Charge allocated row and hint
+            // buffers, then bound the encoded record by the remaining lease.
+            let scratch = 4096usize
+                .saturating_add(
+                    view.rows
+                        .capacity()
+                        .saturating_mul(std::mem::size_of::<hyper_lsp_core::hosted::Declaration>()),
+                )
+                .saturating_add(
+                    view.format
+                        .capacity()
+                        .saturating_mul(std::mem::size_of::<super::format::Hint>()),
+                );
+            let limit = working_bytes
+                .checked_sub(scratch)
+                .ok_or(Error::BudgetExceeded)?;
             let mut output = BoundedOutput {
                 data: Vec::new(),
                 limit,
@@ -77,6 +92,7 @@ impl WebAnalysis {
             scope,
             root: root.into(),
             parses,
+            working_bytes,
         })
     }
     pub(crate) fn decode_file(bytes: &[u8]) -> std::result::Result<crate::File, Status> {
@@ -111,12 +127,52 @@ impl WebAnalysis {
         provider.shared = Some(Binding {
             session,
             spec: self.spec.clone(),
+            working_bytes: self.working_bytes,
+            parses: self.parses.clone(),
         });
         Ok(provider)
     }
 }
 
 impl Binding {
+    // Only retry a real fact-budget miss, on the source already read by
+    // this query. Never publish temporary results to Core or the Web cache.
+    pub fn live<'a>(
+        &self,
+        h: &Handle,
+        uri: &str,
+        text: &str,
+        c: &'a Cancellation,
+        leases: &mut Vec<Lease>,
+    ) -> std::result::Result<(crate::File, hosted::View<'a>), Status> {
+        if c.cancelled() {
+            return Err(Status::Cancelled);
+        }
+        let _scratch = h
+            .reserve(self.working_bytes)
+            .map_err(|_| Status::BudgetExceeded)?;
+        let mut file = crate::File::default();
+        let view = hosted::parse(uri, text, c, &h.workspace, Some((&mut file, &self.parses)))?;
+        if c.cancelled() {
+            return Err(Status::Cancelled);
+        }
+        let mut size = Count(0);
+        serde_json::to_writer(&mut size, &(&file, &view)).map_err(|_| Status::Error)?;
+        let bytes = size
+            .0
+            .saturating_add(
+                view.rows
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<hyper_lsp_core::hosted::Declaration>()),
+            )
+            .saturating_add(
+                view.format
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<super::format::Hint>()),
+            );
+        leases.push(h.reserve(bytes).map_err(|_| Status::BudgetExceeded)?);
+        Ok((file, view))
+    }
     fn facts(
         &self,
         h: &Handle,
@@ -165,14 +221,21 @@ impl Binding {
         }
         WebAnalysis::decode_file(data.as_slice())
     }
-    pub fn view(
+    pub fn view<'a>(
         &self,
         h: &Handle,
         session: &str,
         uri: &str,
-        c: &Cancellation,
-    ) -> std::result::Result<hosted::View<'static>, Status> {
-        let data = self.facts(h, session, uri, c)?;
+        c: &'a Cancellation,
+        text: &str,
+        leases: &mut Vec<Lease>,
+    ) -> std::result::Result<hosted::View<'a>, Status> {
+        let data = match self.facts(h, session, uri, c) {
+            Err(Status::BudgetExceeded) => {
+                return self.live(h, uri, text, c, leases).map(|(_, view)| view);
+            }
+            result => result?,
+        };
         let (_, view): (serde::de::IgnoredAny, hosted::View) =
             serde_json::from_slice(data.as_slice()).map_err(|_| Status::Error)?;
         Ok(view)
@@ -198,6 +261,16 @@ impl std::io::Write for BoundedOutput {
         }
         self.data.extend_from_slice(buf);
         Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+struct Count(usize);
+impl std::io::Write for Count {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        self.0 = self.0.saturating_add(b.len());
+        Ok(b.len())
     }
     fn flush(&mut self) -> std::io::Result<()> {
         Ok(())

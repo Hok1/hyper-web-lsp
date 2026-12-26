@@ -221,14 +221,17 @@ impl EditorProvider for WebProvider {
                 });
             }
         }
-        let bytes = text.len().saturating_mul(16).saturating_add(4096);
-        if bytes > cap {
-            return Err(Status::BudgetExceeded);
-        }
-        let _lease = h.reserve(bytes).map_err(|_| Status::BudgetExceeded)?;
+        let cached = self.cache.lock().unwrap().snapshot.take();
+        let _lease = match cached {
+            Some((_, _, lease)) => lease,
+            None => h.reserve(cap).map_err(|_| Status::BudgetExceeded)?,
+        };
+        let mut remaining = cap;
+        let _source = super::source_lease(h, text.len(), &mut remaining)?;
+        let mut live = Vec::new();
         let view = match &self.shared {
-            Some(b) => b.view(h, &q.session_id, uri, c)?,
-            None => hosted::parse(uri, snap.text.clone(), c, &q.workspace_id, None)?,
+            Some(b) => b.view(h, &q.session_id, uri, c, text, &mut live)?,
+            None => hosted::parse(uri, text, c, &q.workspace_id, None)?,
         };
         match &q.action {
             Action::Completion { position: p, .. } => {
