@@ -12,6 +12,12 @@ fn ident(c: char) -> bool {
     c.is_alphanumeric() || matches!(c, '_' | '$')
 }
 
+fn loop_parts(value: &str) -> Option<(&str, &str)> {
+    value
+        .split_once(" in ")
+        .or_else(|| value.split_once(" of "))
+}
+
 impl<'a> Scope<'a> {
     // Only the local side of a flat property alias shadows script setup.
     // Nested patterns, rest, defaults and computed keys remain opaque.
@@ -42,10 +48,7 @@ impl<'a> Scope<'a> {
                 return;
             }
             "v-for" => {
-                let Some((names, _)) = value
-                    .split_once(" in ")
-                    .or_else(|| value.split_once(" of "))
-                else {
+                let Some((names, _)) = loop_parts(value) else {
                     self.opaque = true;
                     return;
                 };
@@ -142,6 +145,7 @@ pub(super) fn members(
             };
             rest = tail[i..].trim_start();
             let mut expressions = Vec::new();
+            let mut collection = None;
             while !rest.starts_with(['>', '/']) {
                 let Some(i) = rest.find([' ', '\n', '\r', '\t', '=', '/', '>']) else {
                     return Ok(());
@@ -172,13 +176,25 @@ pub(super) fn members(
                     }
                 }
                 scope.bind(key, value);
-                if key.starts_with([':', '@'])
-                    || key.starts_with("v-")
-                        && !matches!(key, "v-for" | "v-pre")
-                        && !key.starts_with("v-slot")
+                if key == "v-for" {
+                    if collection.is_some() {
+                        scope.opaque = true;
+                    }
+                    if let Some((_, source)) = loop_parts(value) {
+                        collection = Some((offset + value.len() - source.len(), source));
+                    }
+                } else if key.starts_with([':', '@'])
+                    || key.starts_with("v-") && key != "v-pre" && !key.starts_with("v-slot")
                 {
                     expressions.push((offset, value));
                 }
+            }
+            // Evaluate the collection before introducing the loop aliases,
+            // but after all attributes have had a chance to set v-pre.
+            if !scope.opaque
+                && let Some((offset, source)) = collection
+            {
+                access(offset, source, &stack, out);
             }
             stack.push(scope);
             for (offset, expr) in expressions {

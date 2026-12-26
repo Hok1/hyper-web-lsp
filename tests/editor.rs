@@ -757,6 +757,36 @@ fn vue_loop_and_slot_shadow_only_their_subtree() {
 }
 
 #[test]
+fn vue_loop_collection_uses_the_enclosing_scope() {
+    let text = concat!(
+        "<template>😀 <section v-for=\"(column, index) in info.co \"></section>\r\n",
+        "<div v-for=\"info of info.co\">{{ info.co }}</div>",
+        "<div v-for=\"info in rows\"><i v-for=\"child in info.co\"/></div>",
+        "<template #default=\"{ info }\"><i v-for=\"child in info.co\"/></template>",
+        "<i v-for=\"column in info.co\" v-pre/>",
+        "<i v-for=\"row in info.co()\"/><i v-for=\"row in info.co\"/>",
+        "</template><script setup lang='ts'>interface Info {columns:string[]}\r\nconst info:Info=model;</script>"
+    );
+    let ask = session(text);
+    let mut found = Vec::new();
+    for (start, token) in text.match_indices("info.co") {
+        let at = position(text, start + token.len()).unwrap();
+        let page = ask(Action::Completion {
+            position: at,
+            trigger: None,
+        });
+        assert_eq!(page.status, Status::Partial);
+        if !page.items.is_empty() {
+            assert!(
+                matches!(&page.items[..],[Entry::Completion{label,replace,..}] if label=="columns" && replace.expected=="co" && replace.range.end==at)
+            );
+        }
+        found.push(!page.items.is_empty());
+    }
+    assert_eq!(found, [true, true, false, false, false, false, false, true]);
+}
+
+#[test]
 fn explicit_generic_return_uses_call_site_package_and_parameter_index() {
     let root = "file:///fixture/";
     let uri = "file:///fixture/Page.vue";
