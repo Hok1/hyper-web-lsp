@@ -59,6 +59,68 @@ impl EditorProvider for WebProvider {
             return Err(Status::Stale);
         }
         let text = &*snap.text;
+        if let Action::Hover(p) | Action::SignatureHelp(p) = &q.action {
+            if q.cursor.is_some() {
+                return Err(Status::Stale);
+            }
+            let at = byte_offset(text, *p).map_err(|_| Status::Error)?;
+            let hover = matches!(q.action, Action::Hover(_));
+            let generation = || q.generation;
+            let hosted =
+                hyper_lsp_core::hosted::Hosted::new(h, &q.session_id, &generation, Some(self));
+            let ticket = hosted.query(&q.request_id, doc.clone(), None, 1);
+            if ticket.scope().revision != q.revision {
+                return Err(Status::Stale);
+            }
+            let page = self.window(
+                h,
+                &ticket,
+                c,
+                hosted::Search::Call { at, hover },
+                |view, others, project, available| {
+                    let mut items = Vec::new();
+                    if let Some((a, b, _, _, commas)) = view.call_at(at, hover)
+                        && let Some(name) = text.get(*a..*b)
+                        && let Ok(declaration) = span(text, *a, *b)
+                        && let Some((target, row)) =
+                            hosted::callable(name, doc, &view, others, project, available)
+                        && let Some(sig) = &row.signature
+                    {
+                        if hover {
+                            items.push(Entry::Hover {
+                                declaration,
+                                signature: sig.clone(),
+                                summary: row.kind.clone(),
+                                source: Location {
+                                    document: target.clone(),
+                                    range: row.selection,
+                                },
+                            });
+                        } else {
+                            let idx = commas.partition_point(|i| *i < at);
+                            items.push(Entry::SignatureHelp {
+                                signatures: vec![sig.clone()],
+                                active_signature: 0,
+                                active_parameter: row
+                                    .parameter_types
+                                    .as_ref()
+                                    .and_then(|ps| (idx < ps.len()).then_some(idx)),
+                            });
+                        }
+                    }
+
+                    (
+                        items,
+                        Some("Only uniquely resolved direct calls are covered".into()),
+                    )
+                },
+            )?;
+            return Ok(Batch {
+                items: page.items,
+                next_cursor: None,
+                partial_reason: page.partial_reason,
+            });
+        }
         let bytes = text.len().saturating_mul(16).saturating_add(4096);
         if bytes > cap {
             return Err(Status::BudgetExceeded);
@@ -204,50 +266,6 @@ impl EditorProvider for WebProvider {
                         id: "web-assignment-spacing".into(),
                         edits,
                     });
-                }
-            }
-            Action::Hover(p) | Action::SignatureHelp(p) => {
-                let at = byte_offset(text, *p).map_err(|_| Status::Error)?;
-                let hover = matches!(q.action, Action::Hover(_));
-                if let Some((a, b, _, _, commas)) =
-                    view.calls.iter().rev().find(|(a, b, l, r, _)| {
-                        if hover {
-                            *a <= at && at < *b
-                        } else {
-                            *l < at && at < *r
-                        }
-                    })
-                {
-                    let mut matches = view
-                        .rows
-                        .iter()
-                        .filter(|d| d.parent_id.is_none() && d.name == text[*a..*b]);
-                    if let Some(row) = matches.next()
-                        && matches.next().is_none()
-                        && let Some(sig) = &row.signature
-                    {
-                        if hover {
-                            emit(Entry::Hover {
-                                declaration: span(text, *a, *b)?,
-                                signature: sig.clone(),
-                                summary: row.kind.clone(),
-                                source: Location {
-                                    document: doc.clone(),
-                                    range: row.selection,
-                                },
-                            });
-                        } else {
-                            let idx = commas.partition_point(|i| *i < at);
-                            emit(Entry::SignatureHelp {
-                                signatures: vec![sig.clone()],
-                                active_signature: 0,
-                                active_parameter: row
-                                    .parameter_types
-                                    .as_ref()
-                                    .and_then(|ps| (idx < ps.len()).then_some(idx)),
-                            });
-                        }
-                    }
                 }
             }
             _ => return Err(Status::Unsupported),

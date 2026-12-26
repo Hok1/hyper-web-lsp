@@ -448,12 +448,12 @@ pub(super) fn parse<'a>(
     Ok(view)
 }
 impl WebProvider {
-    fn window<T>(
+    pub(super) fn window<T>(
         &self,
         h: &Handle,
         q: &HostedQuery,
         c: &Cancellation,
-        relations: bool,
+        scope: Search,
         build: impl FnOnce(
             View,
             &BTreeMap<String, (Document, View)>,
@@ -500,7 +500,11 @@ impl WebProvider {
         let _lease = match cached {
             Some((_, _, lease)) => lease,
             None => h
-                .reserve(if relations { cap } else { bytes })
+                .reserve(if !matches!(scope, Search::Local) {
+                    cap
+                } else {
+                    bytes
+                })
                 .map_err(|_| Status::BudgetExceeded)?,
         };
         let text = &*snap.text;
@@ -516,7 +520,7 @@ impl WebProvider {
         let mut available =
             std::collections::BTreeSet::from([project.relative(uri).ok_or(Status::Error)?]);
         let mut budget = cap - bytes;
-        if relations {
+        if !matches!(scope, Search::Local) {
             let (mut files, manifest) =
                 super::inventory(h, &s.session_id, s.revision, c, self.require_manifest)?;
             files.sort();
@@ -561,6 +565,20 @@ impl WebProvider {
                 if initial && queue.is_empty() {
                     initial = false;
                     let current = project.relative(uri).ok_or(Status::Error)?;
+                    if let Search::Call { at, hover } = scope {
+                        if let Some((a, b, ..)) = view.call_at(at, hover)
+                            && let Some(name) = text.get(*a..*b)
+                            && let Some((spec, _)) = view.imports.imports.get(name)
+                        {
+                            queue.extend(project.candidates(
+                                &current,
+                                spec,
+                                true,
+                                Some(&available),
+                            ));
+                        }
+                        continue;
+                    }
                     for spec in view
                         .imports
                         .imports
@@ -572,6 +590,9 @@ impl WebProvider {
                     }
                 }
                 let required = !queue.is_empty();
+                if !required && matches!(scope, Search::Call { .. }) {
+                    break;
+                }
                 let Some(key) = queue.pop_front().or_else(|| reverse.next()) else {
                     break;
                 };
@@ -794,7 +815,7 @@ fn edges(v: View, q: &HostedQuery) -> (Vec<Relation>, Option<String>) {
 }
 impl HostedProvider for WebProvider {
     fn relations(&self, h: &Handle, q: &HostedQuery, c: &Cancellation) -> HostedResult<Relation> {
-        self.window(h, q, c, true, |v, others, p, available| {
+        self.window(h, q, c, Search::Relations, |v, others, p, available| {
             cross(v, others, p, q, available)
         })
     }
@@ -804,7 +825,7 @@ impl HostedProvider for WebProvider {
         q: &HostedQuery,
         c: &Cancellation,
     ) -> HostedResult<Declaration> {
-        self.window(h, q, c, false, |v, _, _, _| {
+        self.window(h, q, c, Search::Local, |v, _, _, _| {
             (
                 v.rows.into_iter().filter(|d| visible(d.range, q)).collect(),
                 v.gap.then(|| "syntax or traversal limit".into()),
@@ -1082,4 +1103,50 @@ mod rows {
             .map(|r| r.0)
             .collect())
     }
+}
+
+pub(super) enum Search {
+    Local,
+    Relations,
+    Call { at: usize, hover: bool },
+}
+impl View<'_> {
+    pub(super) fn call_at(&self, at: usize, hover: bool) -> Option<&CallSite> {
+        self.calls.iter().rev().find(|(a, b, l, r, _)| {
+            if hover {
+                *a <= at && at < *b
+            } else {
+                *l < at && at < *r
+            }
+        })
+    }
+}
+
+pub(super) fn callable<'a, 'b>(
+    name: &str,
+    doc: &'a Document,
+    view: &'a View<'b>,
+    others: &'a BTreeMap<String, (Document, View<'b>)>,
+    project: &crate::Project,
+    available: &std::collections::BTreeSet<String>,
+) -> Option<(&'a Document, &'a Declaration)> {
+    if view.gap || view.imports.type_imports.contains(name) || view.namespaces.contains_key(name) {
+        return None;
+    }
+    let mut local = view
+        .rows
+        .iter()
+        .filter(|d| d.parent_id.is_none() && d.name == name);
+    if let Some(row) = local.next() {
+        return (local.next().is_none() && !view.imports.imports.contains_key(name))
+            .then_some((doc, row));
+    }
+    let (spec, id) = view.imports.imports.get(name)?;
+    let modules = others
+        .iter()
+        .map(|(key, (d, v))| (key.as_str(), (d, v)))
+        .collect();
+    let path = project.relative(&doc.uri)?;
+    let (target, _, decl) = resolve_export(project, &modules, available, &path, spec, id, false)?;
+    Some((target, decl))
 }
