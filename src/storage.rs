@@ -108,6 +108,15 @@ pub fn reconcile(
             }
             if let Ok(data) = loaded {
                 if index_only {
+                    drop((data, source));
+                    let revision = cache.session.handle().revision();
+                    if cache
+                        .runtime
+                        .release_saved(&cache.session, revision, &[&uri], &c)
+                        .is_err()
+                    {
+                        degraded = true;
+                    }
                     stats.discarded += 1;
                     continue;
                 }

@@ -86,7 +86,7 @@ fn load(root: &Path, stats: &mut Stats, _index_only: bool) -> io::Result<Project
     let mut declarations = std::collections::BTreeSet::new();
     let mut todo = vec![root.clone()];
     let mut inputs = vec![];
-    let mut remaining = 8_000_000u64;
+
     while let Some(dir) = todo.pop() {
         for entry in fs::read_dir(dir)? {
             let entry = entry?;
@@ -138,19 +138,46 @@ fn load(root: &Path, stats: &mut Stats, _index_only: bool) -> io::Result<Project
         }
     }
     inputs.sort_unstable_by(|a, b| a.rel.cmp(&b.rel));
-    let start = std::time::Instant::now();
-    read_batch(&mut inputs, &mut remaining, &root)?;
-    stats.read = start.elapsed().as_micros();
+    // Limit concurrent reads, not workspace coverage. A larger file runs alone.
+    let discard = _index_only && declarations.is_empty();
+    let mut read_error = None;
+    let mut pending = inputs.into_iter().peekable();
+    let mut batch = Vec::new().into_iter();
+    let inputs = std::iter::from_fn(|| {
+        if let Some(input) = batch.next() {
+            return Some(input);
+        }
+        let first = pending.next()?;
+        let mut bytes = first.len;
+        let mut group = vec![first];
+        while group.len() < 512
+            && pending
+                .peek()
+                .is_some_and(|next| bytes.saturating_add(next.len) <= 4_000_000)
+        {
+            let next = pending.next().unwrap();
+            bytes += next.len;
+            group.push(next);
+        }
+        let start = std::time::Instant::now();
+        if let Err(e) = read_batch(&mut group, &root) {
+            read_error = Some(e);
+            return None;
+        }
+        stats.read += start.elapsed().as_micros();
+        batch = group.into_iter();
+        batch.next()
+    });
     #[cfg(all(windows, feature = "persistent"))]
     {
         let m = hyper_web_lsp::storage::reconcile(
             &root,
             &mut p,
-            inputs.into_iter().map(|i| (i.rel, i.source)),
-            _index_only && declarations.is_empty(),
+            inputs.map(|i| (i.rel, i.source)),
+            discard,
         );
         stats.reused = m.reused;
-        stats.persist = m.storage_us;
+        stats.persist = m.storage_us.saturating_sub(stats.read);
         stats.parse = m.parse_us;
         stats.active = m.active;
         stats.writes = m.writes;
@@ -163,15 +190,25 @@ fn load(root: &Path, stats: &mut Stats, _index_only: bool) -> io::Result<Project
     {
         let start = std::time::Instant::now();
         for input in inputs {
-            p.put(&input.rel, &input.source)
+            if discard {
+                let mut one =
+                    Project::at(url::Url::from_directory_path(&root).map_err(|_| invalid())?);
+                one.put(&input.rel, &input.source);
+                stats.parsed += one.file_count();
+            } else {
+                p.put(&input.rel, &input.source)
+            }
         }
-        stats.parse = start.elapsed().as_micros();
+        stats.parse = start.elapsed().as_micros().saturating_sub(stats.read);
+    }
+    if let Some(e) = read_error {
+        return Err(e);
     }
     for rel in p.needed_declarations(&declarations) {
         let path = root.join(&rel).canonicalize()?;
         if path.starts_with(&root) {
             let start = std::time::Instant::now();
-            let source = read_source(&path, &mut remaining)?;
+            let source = read_source(&path, fs::metadata(&path)?.len())?;
             stats.read += start.elapsed().as_micros();
             let start = std::time::Instant::now();
             p.put(&rel, &source);
@@ -190,13 +227,7 @@ struct Input {
     source: String,
 }
 
-fn read_batch(inputs: &mut [Input], remaining: &mut u64, root: &Path) -> io::Result<()> {
-    for input in inputs.iter() {
-        *remaining = remaining
-            .checked_sub(input.len)
-            .filter(|_| input.len <= 1_000_000)
-            .ok_or_else(|| io::Error::other("budgetExceeded"))?;
-    }
+fn read_batch(inputs: &mut [Input], root: &Path) -> io::Result<()> {
     if inputs.is_empty() {
         return Ok(());
     }
@@ -215,11 +246,7 @@ fn read_batch(inputs: &mut [Input], remaining: &mut u64, root: &Path) -> io::Res
                         if !input.path.canonicalize()?.starts_with(root) {
                             return Err(invalid());
                         }
-                        let mut limit = input.len;
-                        input.source = read_source(&input.path, &mut limit)?;
-                        if limit != 0 {
-                            return Err(io::Error::other("source changed during index"));
-                        }
+                        input.source = read_source(&input.path, input.len)?;
                     }
                     Ok(())
                 },
@@ -232,17 +259,17 @@ fn read_batch(inputs: &mut [Input], remaining: &mut u64, root: &Path) -> io::Res
         Ok(())
     })
 }
-fn read_source(path: &Path, remaining: &mut u64) -> io::Result<String> {
+fn read_source(path: &Path, len: u64) -> io::Result<String> {
     use io::Read;
-    let limit = (*remaining).min(1_000_000);
     let mut s = String::new();
+    s.try_reserve_exact(usize::try_from(len).map_err(|_| invalid())?)
+        .map_err(|_| io::Error::other("budgetExceeded"))?;
     fs::File::open(path)?
-        .take(limit + 1)
+        .take(len.saturating_add(1))
         .read_to_string(&mut s)?;
-    if s.len() as u64 > limit {
-        return Err(io::Error::other("budgetExceeded"));
+    if s.len() as u64 != len {
+        return Err(io::Error::other("source changed during index"));
     }
-    *remaining -= s.len() as u64;
     Ok(s)
 }
 fn stdio() -> io::Result<()> {

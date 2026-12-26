@@ -38,7 +38,7 @@ cargo test --offline --locked --test process stdio_vue
 | Vue 与 React | script/setup、methods、模板指令与插值、PascalCase 标签、JSX 标识符、静态 path/component 候选 | 模板提取是启发式的，复杂嵌套、作用域插槽、宏、异步组件和动态路由可能漏查。前端路由不混入 HTTP |
 | H1 预览 | definition、hover、documentSymbol、workspaceSymbol、显式 typeDefinition、implementation、references、routes | 显式 implements 和静态引用标为 partial。歧义降级为 inferred。定义按实际访问链判断完整性，工作区枚举仍考虑全局解析缺口。未实现完整类型检查、补全或重构 |
 | HTTP | fetch、axios 常见方法、request 配置对象、简单拼接和字面量模板 | 保留共享夹具的原文查询串，查询过滤忽略查询串和片段。未知方法 ANY，动态路径降级。未跟踪客户端实例、跨文件常量或任意封装。匹配后端由 Desktop 负责 |
-| 资源 | 跳过隐藏项、dist、build、target、node_modules 和符号链接，检查规范路径。CLI 单文件上限 1 MB，读取总量 8 MB | 字节上限不能替代内存租约。独立扫描最多 12 个并发读取，仍需遍历所有文件。stdio 不支持执行中取消。暂勿用于不可信可并发改写的根目录 |
+| 资源 | 跳过隐藏项、dist、build、target、node_modules 和符号链接，检查规范路径。CLI 每批最多 512 份、4 MB，更大文件单独读取。查询仍需保留当前项目语义和源码 | 字节上限不能替代内存租约。独立扫描最多 12 个并发读取，仍需遍历所有文件。stdio 不支持执行中取消。暂勿用于不可信可并发改写的根目录 |
 
 ## 契约与验证
 
