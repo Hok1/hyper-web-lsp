@@ -85,7 +85,7 @@ fn index_summary() {
     assert!(r["elapsedMicros"].is_number());
 }
 #[test]
-fn bounded_declarations() {
+fn large_declarations_loaded_only_when_referenced() {
     let root = std::env::temp_dir().join(format!("web-test-{}", std::process::id()));
     std::fs::create_dir_all(&root).unwrap();
     let file = root.join("large.d.ts");
@@ -104,11 +104,14 @@ fn bounded_declarations() {
     std::fs::remove_file(root.join("main.ts")).unwrap();
     std::fs::remove_dir(root).unwrap();
     assert!(unused.status.success());
-    assert!(!needed.status.success());
-    assert_eq!(
-        serde_json::from_slice::<Value>(&needed.stdout).unwrap()["status"],
-        "budgetExceeded"
-    );
+    assert!(needed.status.success());
+    let stats = |out: &std::process::Output| {
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()["files"]
+            .as_u64()
+            .unwrap()
+    };
+    assert_eq!(stats(&unused), 0);
+    assert_eq!(stats(&needed), 2);
 }
 #[test]
 fn cli_h1_document() {
@@ -153,4 +156,28 @@ fn timing_breakdown() {
     for k in ["scanUs", "readUs", "parseUs", "persistUs"] {
         assert!(info[k].is_u64())
     }
+}
+
+#[test]
+fn index_streams_past_eight_mb() {
+    let dir = std::env::temp_dir().join(format!("web-batches-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let src = format!("/*{}*/export const flag=true;", "x".repeat(1_000_001));
+    for i in 0..9 {
+        std::fs::write(dir.join(format!("f{i}.ts")), &src).unwrap();
+    }
+    let index = cli()
+        .args(["index", "--json", "--root"])
+        .arg(&dir)
+        .output()
+        .unwrap();
+    for i in 0..9 {
+        std::fs::remove_file(dir.join(format!("f{i}.ts"))).unwrap();
+    }
+    std::fs::remove_dir(dir).unwrap();
+    assert!(index.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&index.stdout).unwrap()["files"],
+        9
+    );
 }
