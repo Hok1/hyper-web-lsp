@@ -18,7 +18,7 @@ impl EditorProvider for WebProvider {
             language: "web".into(),
             major: 1,
             config: "ts-tsx-vue".into(),
-            index_version: 7,
+            index_version: 8,
             operations: vec![
                 Kind::Completion,
                 Kind::SignatureHelp,
@@ -343,25 +343,16 @@ impl EditorProvider for WebProvider {
                 }
             }
             Action::Format {
-                selection, style, ..
-            } if style.is_empty() => {
-                let mut edits = vec![];
-                for &at in &view.assigns {
-                    if c.cancelled() {
-                        return Err(Status::Cancelled);
-                    }
-                    let range = span(text, at, at + 1)?;
-                    if selection.is_none_or(|r| r.start <= range.start && range.end <= r.end) {
-                        edits.push(Edit {
-                            range,
-                            expected: "=".into(),
-                            insert: " = ".into(),
-                        });
-                    }
-                }
+                selection,
+                style,
+                newline,
+            } if matches!(style.as_str(), "" | "default") => {
+                let rules = super::format::rules(h, q, c, root, self.require_manifest, uri)?;
+                let edits =
+                    super::format::edits(text, &view.format, *selection, newline, &rules, c)?;
                 if !edits.is_empty() {
                     emit(Entry::Format {
-                        id: "web-assignment-spacing".into(),
+                        id: "web-script-format".into(),
                         edits,
                     });
                 }

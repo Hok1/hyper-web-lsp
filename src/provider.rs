@@ -411,6 +411,7 @@ mod hosted;
 mod shared_web;
 pub use shared_web::WebAnalysis;
 mod editor;
+mod format;
 
 // A bound C2 handle lists only resident inputs via list(). Never silently
 // substitute that subset after a traversal has already yielded a member.
