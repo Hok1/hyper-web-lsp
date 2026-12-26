@@ -93,6 +93,8 @@ cargo test --workspace --locked --offline
 
 ### C2 授权清单
 
-宿主同步后调用 session.handle_with_files(files)，将所得 handle.host.clone() 传给 create_provider，再由 attach 得到同绑定的查询句柄。revision 或授权变化后重新绑定。清单按规范 URI 排序且唯一，读入前验证授权。中途遍历失败时丢弃整页。旧宿主使用 list，清单宿主在 create_provider 的本地配置中传入 `"requireManifest": true`，这样即使遍历在首项前返回 Unavailable，也不会退回仅含常驻文件的列表。
+宿主在同一 Runtime 安装一次 WebAnalysis，批量索引仍用 facts_batch 与 release_saved。同步完成后调用 `web.provider_with_files(session, files)?`，再用 attach 得到查询句柄。该入口内部绑定 session.handle_with_files，导航、结构、编辑和 HTTP 读取同一分析版本的 file_facts。非驻留查询不写回常驻源码。每次读取仍需宿主验证授权和正文。revision、授权或清单变化后重新绑定。按规范 URI 排序且唯一。has_manifest 为真时即使首项前遍历失败也会丢弃整页，禁止退回驻留列表。旧宿主仍可用 create_provider 直接解析，requireManifest 仅作为兼容的额外约束。
+
+Windows persistent 探针支持 `-Modes manifest-cached`，需将 WEB_PROBE_CACHE 指向工作区外的专用空目录。首轮逐文件未命中包含 SQLite 提交成本，后续进程重开同目录。无持久化的非驻留查询可能重复提取。
 
 清单 HTTP 查询按文件处理，仅收集当前页。即使已满页仍检查后续动态调用与语法缺口。清单模式不会缓存第二份项目，翻页需再次遍历。普通导航仍需要项目语义工作集，反向关系仍需保存候选模块，租约不足时尚未实现分批重试。

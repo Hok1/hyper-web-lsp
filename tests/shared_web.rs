@@ -748,7 +748,8 @@ fn released_batch_requires_fresh_authorization() {
     assert_eq!(rt.cache_stats().unwrap().hits, 1);
     rt.release_saved(&session, h.revision(), &[URI], &c)
         .unwrap();
-    rt.apply(&[saved("export class Changed {}")]).unwrap();
+    rt.apply(&[put("other.ts", "export class Changed {}")])
+        .unwrap();
     assert_eq!(symbols(&p, &h, "A").items[0].name, "Changed");
     assert_eq!(web.parses(), parses + 1);
     p.release(&h, None, "done");
@@ -800,6 +801,44 @@ fn saved_batch_feeds_provider_after_release_and_reopen() {
         rt.release_saved(&session, revision, &uris, &c).unwrap();
         assert!(session.facts_batch(&views, &c).is_err());
         assert!(uris.iter().all(|uri| h.read("A", uri).is_err()));
+        struct Released(String);
+        impl shared::WorkspaceFiles for Released {
+            fn visit(&self, _: &Cancellation, f: &mut dyn FnMut(&str) -> Result<()>) -> Result<()> {
+                f(URI)?;
+                f("file:///fixture/b.js")
+            }
+            fn read(&self, uri: &str) -> Result<Arc<str>> {
+                match uri {
+                    URI => Ok("export class Base {}".into()),
+                    "file:///fixture/b.js" => Ok(self.0.as_str().into()),
+                    _ => Err(Error::Denied),
+                }
+            }
+        }
+        let files = Arc::new(Released(format!("fetch('{route}')")));
+        let bound = web.provider_with_files(session.clone(), files).unwrap();
+        let bh = bound.attach("W", json!({}), 1_000_000).unwrap();
+        let released_revision = bh.revision();
+        let before = rt.cache_stats().unwrap().hits;
+        let page = bound
+            .routes_page(&bh, &route_request(&bh, "/"), &c)
+            .unwrap();
+        assert_eq!(page.items[0].path, route);
+        assert_eq!(rt.cache_stats().unwrap().hits, before + 2);
+        assert!(
+            symbols(&bound, &bh, "A")
+                .items
+                .iter()
+                .any(|i| i.name == "Base")
+        );
+        assert_eq!(web.parses(), expected);
+        assert_eq!(bh.revision(), released_revision);
+        assert!(h.list().is_empty());
+        let old = route_request(&bh, "/");
+        rt.apply(&[put("other.ts", "export class Changed {}")])
+            .unwrap();
+        assert!(bound.routes_page(&bh, &old, &c).is_err());
+        bound.release(&bh, None, "done");
         p.release(&h, None, "done");
     }
     assert_eq!(budget.in_use(), 0);
@@ -869,13 +908,16 @@ fn manifest_routes_hold_only_the_current_page() {
         }
     }
     let rt = Runtime::new("W", ROOT, Arc::new(Budget::new(1_000_000))).unwrap();
-    let h = rt.session("A").unwrap().handle_with_files(Arc::new(Files));
-    let p = hyper_web_lsp::create_provider(h.host.clone(), json!({"rootUri":ROOT}));
+    let web = WebAnalysis::install(&rt, ROOT, 200_000).unwrap();
+    let p = web
+        .provider_with_files(rt.session("A").unwrap(), Arc::new(Files))
+        .unwrap();
     let h = p.attach("W", json!({}), 100_000).unwrap();
     let mut req = route_request(&h, "/api");
     let c = Cancellation::default();
     let first = p.routes_page(&h, &req, &c).unwrap();
     assert_eq!(first.items.len(), 200);
+    assert_eq!(web.parses(), 251);
     req.cursor = first.next_cursor;
     let last = p.routes_page(&h, &req, &c).unwrap();
     assert_eq!(last.items.len(), 51);
@@ -954,7 +996,7 @@ fn required_manifest_cannot_fallback_to_partial_resident_list() {
         .session("A")
         .unwrap()
         .handle_with_files(Arc::new(Offline));
-    let p = hyper_web_lsp::create_provider(h.host, json!({"rootUri":ROOT,"requireManifest":true}));
+    let p = hyper_web_lsp::create_provider(h.host, json!({"rootUri":ROOT}));
     let h = p.attach("W", json!({}), 100_000).unwrap();
     assert!(
         p.routes_page(&h, &route_request(&h, "/"), &Cancellation::default())
@@ -962,4 +1004,46 @@ fn required_manifest_cannot_fallback_to_partial_resident_list() {
     );
     let page = symbols(&p, &h, "A");
     assert_ne!(page.status, Status::Ok);
+}
+
+#[test]
+fn bound_draft_and_clean_manifest_use_distinct_facts() {
+    struct Disk;
+    impl shared::WorkspaceFiles for Disk {
+        fn visit(&self, _: &Cancellation, f: &mut dyn FnMut(&str) -> Result<()>) -> Result<()> {
+            f(URI)
+        }
+        fn read(&self, uri: &str) -> Result<Arc<str>> {
+            if uri != URI {
+                return Err(Error::Denied);
+            }
+            Ok("export class Clean {}".into())
+        }
+    }
+    let rt = Runtime::new("W", ROOT, Arc::new(Budget::new(8_000_000))).unwrap();
+    let web = WebAnalysis::install(&rt, ROOT, 2_000_000).unwrap();
+    let a = rt.session("A").unwrap();
+    rt.apply(&[edit("A", "export class Draft {}")]).unwrap();
+    for (id, name, session) in [("A", "Draft", a), ("B", "Clean", rt.session("B").unwrap())] {
+        let p = web.provider_with_files(session, Arc::new(Disk)).unwrap();
+        let h = p.attach("W", json!({}), 1_000_000).unwrap();
+        let generation = || h.revision();
+        let v = Hosted::new(&h, id, &generation, Some(&p));
+        let q = v.query(
+            "s",
+            Document {
+                uri: URI.into(),
+                version: h.read(id, URI).unwrap().version,
+            },
+            None,
+            20,
+        );
+        let cancelled = Cancellation::default();
+        cancelled.cancel();
+        assert_eq!(v.structure(&q, &cancelled).status, Status::Cancelled);
+        let page = v.structure(&q, &Cancellation::default());
+        assert_eq!(page.items[0].name, name);
+        p.release(&h, None, "done");
+    }
+    assert_eq!(web.parses(), 2);
 }

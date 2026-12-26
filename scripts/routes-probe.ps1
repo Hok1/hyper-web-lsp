@@ -2,7 +2,7 @@ param(
     [Parameter(Mandatory)][string]$Root,
     [Parameter(Mandatory)][string]$Executable,
     [string[]]$Groups = @("file", "full", "js", "ts", "vue"),
-    [ValidateSet("legacy","shared","cached","cached-edit","manifest")]
+    [ValidateSet("legacy","shared","cached","cached-edit","manifest","manifest-cached")]
     [string[]]$Modes = @("legacy","shared"),
     [int]$Rounds = 3
 )
