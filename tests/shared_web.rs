@@ -243,12 +243,13 @@ fn late_invalidation_and_module_binding() {
         format!("{ROOT}src/base.ts")
     );
     assert_eq!(links.items[0].target.selection.start.character, 20);
-    assert_eq!(web.parses(), 4);
+    // The same-name other.ts is not referenced until the barrel changes.
+    assert_eq!(web.parses(), 3);
     rt.invalidate(web.spec(), &[URI]).unwrap();
     assert_eq!(v.relations(&prior, &c).status, Status::Stale);
     assert!(Arc::ptr_eq(&old, &a.facts(&other_view, &c).unwrap()));
     assert_eq!(v.relations(&query(), &c).items.len(), 1);
-    assert_eq!(web.parses(), 5);
+    assert_eq!(web.parses(), 4);
     rt.apply(&[put(
         "src/base.ts",
         "export class Base { run(x: number): void; run(x: number): void {} }",
@@ -257,7 +258,7 @@ fn late_invalidation_and_module_binding() {
     let ambiguous = v.relations(&query(), &c);
     assert_eq!(ambiguous.status, Status::Partial);
     assert!(ambiguous.items.is_empty());
-    assert_eq!(web.parses(), 6);
+    assert_eq!(web.parses(), 5);
     rt.apply(&[put(
         "src/index.ts",
         "export {Base as Parent} from './other'",
@@ -267,6 +268,7 @@ fn late_invalidation_and_module_binding() {
         v.relations(&query(), &c).items[0].target.document.uri,
         format!("{ROOT}src/other.ts")
     );
+    // Reparse the barrel and extract the newly reachable target.
     assert_eq!(web.parses(), 7);
     rt.apply(&[Change::Renamed {
         old: format!("{ROOT}src/other.ts"),
@@ -630,8 +632,8 @@ fn reopened_config_rebinds_without_reusing_old_edges() {
                 format!("{ROOT}{target}.ts")
             );
         }
-        assert_eq!(web.parses(), if i == 0 { 3 } else { 0 });
-        assert_eq!(rt.cache_stats().unwrap().hits, if i == 0 { 0 } else { 3 });
+        assert_eq!(web.parses(), [2, 1, 0][i]);
+        assert_eq!(rt.cache_stats().unwrap().hits, [0, 1, 1][i]);
         p.release(&h, None, "done");
     }
     std::fs::remove_dir_all(path).unwrap();
