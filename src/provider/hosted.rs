@@ -498,25 +498,8 @@ pub(super) fn parse<'a>(
             view.trailing_access = Some(end);
         }
     }
-    if uri.ends_with(".vue")
-        && text.contains("<script setup")
-        && !text.contains("v-for")
-        && !text.contains("v-slot")
-        && !text.contains("<template #")
-    {
-        crate::scan_template(&text, |base, expr| {
-            let trimmed = expr.trim();
-            if let Some((obj, prop)) = trimmed.split_once('.')
-                && !obj.is_empty()
-                && obj
-                    .chars()
-                    .chain(prop.chars())
-                    .all(|c| c.is_alphanumeric() || matches!(c, '_' | '$'))
-            {
-                let end = base + expr.trim_end().len();
-                view.accesses.push((end - prop.len(), end, obj.into()));
-            }
-        });
+    if uri.ends_with(".vue") && text.contains("<script setup") {
+        super::template::members(&text, c, &mut view.accesses)?;
     }
     if uri.ends_with(".vue")
         && let Some((file, counter)) = shared

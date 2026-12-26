@@ -640,3 +640,37 @@ fn workspace_interface_completion_tracks_package_exports() {
         }
     }
 }
+
+#[test]
+fn vue_loop_and_slot_shadow_only_their_subtree() {
+    let text = concat!(
+        "<template>😀 {{ user.na }}\r\n",
+        "<el-option v-for=\"dict in options\" :label=\"user.na\" />",
+        "<section v-for=\"(user, i) in rows\"><b>{{ user.na }}</b></section>",
+        "<template #default=\"user\"><span :title=\"user.na\" /></template>",
+        "<template v-slot:row=\"{user}\">{{ user.na }}</template>",
+        "<!-- {{ user.na }} --><p v-pre>{{ user.na }}</p>",
+        "<img alt=ok><template #default><b v-if=\"n > 1\">{{ user.na }}</b></template></template>\r\n",
+        "<script setup lang='ts'>interface User {name:string}\r\nconst user:User=model;</script>"
+    );
+    let ask = session(text);
+    let mut actual = Vec::new();
+    for (start, _) in text.match_indices("user.na") {
+        let at = position(text, start + 7).unwrap();
+        let page = ask(Action::Completion {
+            position: at,
+            trigger: None,
+        });
+        assert_eq!(page.status, Status::Partial);
+        if !page.items.is_empty() {
+            assert!(
+                matches!(&page.items[..],[Entry::Completion{label,replace,..}] if label=="name"&&replace.expected=="na"&&replace.range.end==at)
+            );
+        }
+        actual.push(!page.items.is_empty());
+    }
+    assert_eq!(
+        actual,
+        [true, true, false, false, false, false, false, true]
+    );
+}
