@@ -1498,14 +1498,14 @@ fn auto_imports(text: &str) -> Option<BTreeMap<String, String>> {
     None
 }
 
-fn vue_ref_type<'a>(
+fn vue_ref_type<'a, 'b>(
     obj: &str,
     doc: &Document,
-    view: &'a View,
-    others: &BTreeMap<String, (Document, View)>,
+    view: &'a View<'b>,
+    others: &'a BTreeMap<String, (Document, View<'b>)>,
     project: &crate::Project,
     available: &std::collections::BTreeSet<String>,
-) -> Option<&'a Declaration> {
+) -> Option<(&'a View<'b>, &'a Declaration)> {
     let mut matches = view
         .refs
         .iter()
@@ -1612,8 +1612,34 @@ fn vue_ref_type<'a>(
     if fields.next().is_some() {
         return None;
     }
-    let result = unique_root(view, view.field_types.get(&idx)?)?;
-    (result.kind == "interface").then_some(result)
+    let name = view.field_types.get(&idx)?;
+    let (owner, result) = if let Some((spec, id)) = view.imports.imports.get(name) {
+        if view.namespaces.contains_key(name)
+            || view
+                .rows
+                .iter()
+                .any(|r| r.parent_id.is_none() && r.name == *name)
+        {
+            return None;
+        }
+        let modules = others
+            .iter()
+            .map(|(key, (d, v))| (key.as_str(), (d, v)))
+            .collect();
+        let (_, owner, result) = resolve_export(
+            project,
+            &modules,
+            available,
+            &project.relative(&doc.uri)?,
+            spec,
+            id,
+            true,
+        )?;
+        (owner, result)
+    } else {
+        (view, unique_root(view, name)?)
+    };
+    (result.kind == "interface").then_some((owner, result))
 }
 
 pub(super) fn members<'a, 'b>(
@@ -1634,9 +1660,9 @@ pub(super) fn members<'a, 'b>(
     if view.scripts.len() == 1
         && !view.refs.is_empty()
         && !view.scripts.iter().any(|&(a, b)| a <= at && at <= b)
-        && let Some(ty) = vue_ref_type(obj, doc, view, others, project, available)
+        && let Some(resolved) = vue_ref_type(obj, doc, view, others, project, available)
     {
-        return Some((view, ty));
+        return Some(resolved);
     }
     let mut vars = view.rows.iter().enumerate().filter(|(_, d)| d.name == *obj);
     let (idx, _) = vars.next()?;
