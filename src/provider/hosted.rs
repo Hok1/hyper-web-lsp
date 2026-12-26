@@ -499,7 +499,9 @@ impl WebProvider {
                 }
                 pending.insert(key, other);
             }
-            // Prioritize forward bindings, then spend remaining reads on reverse discovery.
+            // Resolve forward dependencies first. A later importer may still need
+            // a barrel already visited during reverse discovery.
+            let mut reverse = pending.keys().cloned().collect::<Vec<_>>().into_iter();
             let mut queue = std::collections::VecDeque::from(["tsconfig.json".to_owned()]);
             let mut initial = true;
             loop {
@@ -519,47 +521,51 @@ impl WebProvider {
                         queue.extend(project.candidates(&current, spec, true, Some(&available)));
                     }
                 }
-                let Some(key) = queue.pop_front().or_else(|| pending.keys().next().cloned()) else {
+                let required = !queue.is_empty();
+                let Some(key) = queue.pop_front().or_else(|| reverse.next()) else {
                     break;
                 };
-                let Some(other) = pending.remove(&key) else {
+                let Some(other) = pending.get(&key).cloned() else {
                     continue;
                 };
-
                 let Ok(data) = h.read(&s.session_id, &other) else {
                     continue;
                 };
                 if data.revision != s.revision {
                     return Err(Status::Stale);
                 }
-                let cost = data.text.len().saturating_mul(16).saturating_add(4096);
-                if cost > cap {
-                    return Err(Status::BudgetExceeded);
+                // Both supported heritage clauses require literal keywords.
+                // This filter never applies to a referenced module or config.
+                if !required && !data.text.contains("extends") && !data.text.contains("implements")
+                {
+                    continue;
                 }
+                pending.remove(&key);
+                let cost = data.text.len().saturating_mul(16).saturating_add(4096);
+                if cost > budget {
+                    continue;
+                }
+                budget -= cost;
                 if key == "tsconfig.json" {
                     project.put(&key, &data.text)
                 } else {
                     let mut parsed = load(&other, data.text.clone())?;
-                    // A module without heritage or exports contributes no edges.
-                    // Keep proof of absence for export-star siblings, not its AST rows.
                     parsed.text = Arc::default();
-                    parsed.counts.clear();
-                    let empty = parsed.heritage.is_empty()
-                        && parsed.exported.is_empty()
-                        && parsed.imports.exports.is_empty()
-                        && parsed.imports.stars.is_empty();
-                    if empty {
-                        parsed.rows = Vec::new();
-                        parsed.imports = crate::File::default();
-                        parsed.aliases.clear();
-                        parsed.namespaces.clear();
-                        parsed.overrides = Vec::new();
-                        parsed.plain_methods = Vec::new();
-                        parsed.excluded = Vec::new();
+                    if !required && parsed.heritage.is_empty() {
+                        pending.insert(key, other);
+                        budget += cost;
+                        continue;
                     }
-                    budget = budget
-                        .checked_sub(if empty { 1024 } else { cost })
-                        .ok_or(Status::BudgetExceeded)?;
+                    for (_, reference, _) in &parsed.heritage {
+                        let spec = if let Some((ns, _)) = reference.split_once('.') {
+                            parsed.namespaces.get(ns)
+                        } else {
+                            parsed.imports.imports.get(reference).map(|(spec, _)| spec)
+                        };
+                        if let Some(spec) = spec {
+                            queue.extend(project.candidates(&key, spec, true, Some(&available)));
+                        }
+                    }
                     for spec in parsed
                         .imports
                         .exports
@@ -598,7 +604,7 @@ impl WebProvider {
                             uri: other,
                             version: data.version,
                         },
-                        self.cursor_key.hash_one(&data.text),
+                        data.text,
                     ),
                 );
             }
@@ -628,10 +634,7 @@ impl WebProvider {
                 return Err(Status::Cancelled);
             }
             let now = h.read(&s.session_id, &d.uri).map_err(|_| Status::Stale)?;
-            if now.version != d.version
-                || self.cursor_key.hash_one(&now.text) != *t
-                || now.revision != s.revision
-            {
+            if now.version != d.version || now.text != *t || now.revision != s.revision {
                 return Err(Status::Stale);
             }
         }

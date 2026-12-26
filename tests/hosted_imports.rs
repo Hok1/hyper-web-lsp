@@ -454,3 +454,26 @@ fn reverse_relation_after_unrelated_modules() {
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].target.document, doc("z.ts"));
 }
+
+#[test]
+fn reverse_after_many_unrelated_exports_under_small_lease() {
+    let names: Vec<_> = (0..520).map(|i| format!("m{i}.ts")).collect();
+    let mut files = vec![
+        ("a.ts", "export interface Api {}"),
+        (
+            "z.ts",
+            "import {Api} from './barrel'; class Impl implements Api {}",
+        ),
+        ("barrel.ts", "export * from './a'"),
+    ];
+    files.extend(
+        names
+            .iter()
+            .map(|s| (s.as_str(), "export const local = 42;")),
+    );
+    let (p, h) = setup(&files);
+    let view = Hosted::new(&h, "S", &|| 1, Some(&p));
+    let found = links(&view, "a.ts");
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].target.document, doc("z.ts"));
+}
