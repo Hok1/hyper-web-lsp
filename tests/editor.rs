@@ -953,6 +953,55 @@ fn explicit_generic_return_uses_call_site_package_and_parameter_index() {
 }
 
 #[test]
+fn typed_returns_follow_the_nearest_function_and_literal_span() {
+    let text = concat!(
+        "<template>😀</template>\r\n<script setup lang='ts'>\r\n",
+        "function getUserId(): number { if (ready) { return '😀' } return 1 }\r\n",
+        "const isAdmin = ():boolean => 42;\r\n",
+        "class User { name():string { return false } }\r\n",
+        "function outer():number { function local() {return 'ok'} return local() }\r\n",
+        "const ok = ():number|string => 'valid';\r\n",
+        "function quiet():number {\r\n// @ts-ignore\r\nreturn 'ignored' }\r\n",
+        "function unknown():any { return 0 }\r\n",
+        "function valid():boolean {return true}\r\n",
+        "function asserted():number { return 'string' as any }\r\n",
+        "</script>"
+    );
+    let page = run(text, Action::Diagnostics(Scope::File));
+    assert_eq!(page.status, Status::Partial);
+    assert_eq!(page.items.len(), 3, "{:?}", page.items);
+    for (item, bad) in page.items.iter().zip(["'😀'", "42", "false"]) {
+        let Entry::Diagnostic {
+            rule,
+            location,
+            fix_ids,
+            severity,
+            ..
+        } = item
+        else {
+            panic!()
+        };
+        assert_eq!(rule, "web.incompatible-return");
+        assert!(matches!(severity, Severity::Error));
+        assert!(fix_ids.is_empty());
+        let at = text.find(bad).unwrap();
+        assert_eq!(location.range.start, position(text, at).unwrap());
+        assert_eq!(location.range.end, position(text, at + bad.len()).unwrap());
+    }
+    for source in [
+        text.replace("lang='ts'", ""),
+        text.replace("lang='ts'>", "lang='ts'>\r\n// @ts-nocheck"),
+    ] {
+        assert!(
+            !run(&source, Action::Diagnostics(Scope::File))
+                .items
+                .iter()
+                .any(|e| matches!(e,Entry::Diagnostic{rule,..} if rule=="web.incompatible-return"))
+        );
+    }
+}
+
+#[test]
 fn vue_primitive_type_errors_are_anchored_to_initializers() {
     let text = concat!(
         "<template>😀</template>\r\n<script setup lang='ts'>\r\n",
