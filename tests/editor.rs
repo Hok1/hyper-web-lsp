@@ -542,7 +542,7 @@ fn project_format_preserves_multiline_literals_and_uses_nearest_data_config() {
     for untouched in [
         "const literal = '{ x }'; const empty = {}; function run() { return literal }",
         "const meta = { /* keep */ x };",
-        "const message = \x60{ x }\x60;",
+        "const message = `{ x }`;",
         "const config = {\r\n  x\r\n};",
     ] {
         assert!(format(untouched, compact).items.is_empty(), "{untouched}");
