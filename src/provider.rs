@@ -251,6 +251,7 @@ impl WebProvider {
         };
         let mut project = Project::at(self.root.clone().ok_or(Status::Error)?);
         let mut left = cap;
+        let mut extra = Vec::new();
         if r.operation == Operation::Routes
             && let Some(page) = self.manifest_routes(h, r, c, cap)?
         {
@@ -275,6 +276,7 @@ impl WebProvider {
                             .is_some_and(|path| path.ends_with(".d.ts")))
             });
         let mut pending = Vec::new();
+        let mut live = Vec::new();
         let mut load = |project: &mut Project,
                         path: &str,
                         uri: &str,
@@ -288,7 +290,10 @@ impl WebProvider {
                 && !path.ends_with(".json")
                 && !path.ends_with(".yaml")
             {
-                let file = binding.file(h, &r.session_id, uri, c, defer)?;
+                let file = match binding.file(h, &r.session_id, uri, c, defer) {
+                    Err(Status::BudgetExceeded) => binding.live(h, uri, &s.text, c, &mut live)?.0,
+                    result => result?,
+                };
                 project.record_input(path, &s.text);
                 project.files.insert(path.into(), file.into());
                 project.texts.insert(path.into(), s.text);
@@ -321,9 +326,7 @@ impl WebProvider {
                         .snapshot
                         .wrapping_add(self.cursor_key.hash_one((uri, s.version)));
                 }
-                left = left
-                    .checked_sub(s.text.len().saturating_mul(8).saturating_add(1024))
-                    .ok_or(Status::BudgetExceeded)?;
+                extra.extend(source_lease(h, s.text.len(), &mut left)?);
                 if defer
                     && !path.ends_with(".json")
                     && !path.ends_with(".yaml")
@@ -400,7 +403,7 @@ impl WebProvider {
         if generation != cache.generation {
             return Err(Status::Stale);
         }
-        if self.shared.is_none() && !manifest {
+        if self.shared.is_none() && !manifest && extra.is_empty() {
             cache.snapshot = Some((r.session_id.clone(), project, lease));
         }
         Ok(result)
@@ -491,9 +494,9 @@ impl WebProvider {
             if snap.revision != r.revision {
                 return Err(Error::Stale);
             }
-            if snap.text.len().saturating_mul(8).saturating_add(1024) > cap {
-                return Err(Error::BudgetExceeded);
-            }
+            let mut remaining = cap;
+            let _source = source_lease(h, snap.text.len(), &mut remaining)
+                .map_err(|_| Error::BudgetExceeded)?;
             stamp = self
                 .cursor_key
                 .hash_one((stamp, uri, snap.version, &snap.text));
@@ -502,12 +505,22 @@ impl WebProvider {
             if (gap || dynamic) && !crate::http::may_call(&snap.text) {
                 return Ok(());
             }
+            let mut live = Vec::new();
             if let Some(b) = &self.shared {
                 match b.file(h, &r.session_id, uri, c, true) {
                     Ok(file) => {
                         one.files.insert(path.clone(), file.into());
                     }
-                    Err(Status::BudgetExceeded) => one.put(&path, &snap.text),
+                    Err(Status::BudgetExceeded) => {
+                        let (file, _) =
+                            b.live(h, uri, &snap.text, c, &mut live)
+                                .map_err(|e| match e {
+                                    Status::Cancelled => Error::Cancelled,
+                                    Status::BudgetExceeded => Error::BudgetExceeded,
+                                    _ => Error::Invalid,
+                                })?;
+                        one.files.insert(path.clone(), file.into());
+                    }
                     Err(Status::Stale) => return Err(Error::Stale),
                     Err(Status::Cancelled) => return Err(Error::Cancelled),
                     Err(_) => return Err(Error::Invalid),
@@ -580,4 +593,21 @@ impl WebProvider {
             json!({"status":if reason.is_some(){"partial"}else{"ok"},"complete":reason.is_none(),"reason":reason,"items":items,"nextCursor":(total>end).then(||format!("{stamp}-{end}"))}),
         ))
     }
+}
+
+// The attachment reserves a reusable slice. Additional source bytes must
+// obtain a real host lease and are released with the query (or route row).
+fn source_lease(
+    h: &Handle,
+    len: usize,
+    left: &mut usize,
+) -> std::result::Result<Option<Lease>, Status> {
+    let spill = len.saturating_sub(*left);
+    *left = left.saturating_sub(len);
+    if spill == 0 {
+        return Ok(None);
+    }
+    h.reserve(spill)
+        .map(Some)
+        .map_err(|_| Status::BudgetExceeded)
 }

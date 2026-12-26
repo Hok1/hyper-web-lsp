@@ -37,8 +37,7 @@ pub(super) struct View<'a> {
     #[serde(skip)]
     script_origin: Option<Position>,
     pub(super) format: Vec<super::format::Hint>,
-    #[serde(skip)]
-    text: Arc<str>,
+
     #[serde(with = "rows")]
     pub(super) rows: Vec<Declaration>,
     gap: bool,
@@ -113,21 +112,18 @@ fn heritage_name(ty: Node, body: &str) -> Option<String> {
     ))
 }
 impl View<'_> {
-    fn span(&self, n: Node, base: usize) -> std::result::Result<Range, Status> {
+    fn span(&self, n: Node, body: &str) -> std::result::Result<Range, Status> {
         // Tree-sitter columns are bytes, not UTF-16. Reuse only the row
         // and the line start, then let Core count UTF-16 within that line.
         let origin = self.script_origin.as_ref().ok_or(Status::Error)?;
         let at = |i: usize, point: tree_sitter::Point| {
             let line_start = if point.row == 0 {
-                base
+                0
             } else {
-                (base + i).checked_sub(point.column).ok_or(Status::Error)?
+                i.checked_sub(point.column).ok_or(Status::Error)?
             };
-            let mut pos = position(
-                self.text.get(line_start..).ok_or(Status::Error)?,
-                base + i - line_start,
-            )
-            .map_err(|_| Status::Error)?;
+            let mut pos = position(body.get(line_start..).ok_or(Status::Error)?, i - line_start)
+                .map_err(|_| Status::Error)?;
             pos.line += origin.line + point.row as u32;
             if point.row == 0 {
                 pos.character += origin.character;
@@ -370,8 +366,8 @@ impl View<'_> {
             let count = self.counts.entry(key.clone()).or_default();
             *count += 1;
             let symbol_id = format!("{key}#{count}");
-            let range = self.span(full, base)?;
-            let selection = self.span(id, base)?;
+            let range = self.span(full, body)?;
+            let selection = self.span(id, body)?;
             let index = self.rows.len();
             if kind == "function"
                 && let Some(params) = callable.child_by_field_name("type_parameters")
@@ -529,7 +525,7 @@ impl View<'_> {
 
 pub(super) fn parse<'a>(
     uri: &str,
-    text: Arc<str>,
+    text: &str,
     c: &'a Cancellation,
     workspace: &str,
     mut shared: Option<(&mut crate::File, &std::sync::atomic::AtomicUsize)>,
@@ -561,7 +557,7 @@ pub(super) fn parse<'a>(
         check_initializers: false,
         script_origin: None,
         format: vec![],
-        text: text.clone(),
+
         rows: vec![],
         gap: false,
         counts: BTreeMap::new(),
@@ -579,7 +575,7 @@ pub(super) fn parse<'a>(
     let module = format!("web:{workspace}:{uri}");
     let mut blocks = vec![];
     if uri.ends_with(".vue") {
-        let mut rest = &*text;
+        let mut rest = text;
         while let Some((_, tag)) = rest.split_once("<script") {
             let Some((attrs, tail)) = tag.split_once('>') else {
                 view.gap = true;
@@ -598,14 +594,14 @@ pub(super) fn parse<'a>(
             rest = next;
         }
     } else if matches!(uri.rsplit('.').next(), Some("ts" | "js" | "tsx" | "jsx")) {
-        blocks.push((0, &*text, uri.ends_with(".ts") || uri.ends_with(".tsx")))
+        blocks.push((0, text, uri.ends_with(".ts") || uri.ends_with(".tsx")))
     } else {
         return Err(Status::Unsupported);
     }
     let mut syntax_gap = false;
     for (base, body, typed) in blocks {
         view.scripts.push((base, base + body.len()));
-        view.script_origin = Some(position(&text, base).map_err(|_| Status::Error)?);
+        view.script_origin = Some(position(text, base).map_err(|_| Status::Error)?);
         if c.cancelled() {
             return Err(Status::Cancelled);
         }
@@ -647,12 +643,12 @@ pub(super) fn parse<'a>(
         }
     }
     if uri.ends_with(".vue") && text.contains("<script setup") {
-        super::template::members(&text, c, &mut view.accesses)?;
+        super::template::members(text, c, &mut view.accesses)?;
     }
     if uri.ends_with(".vue")
         && let Some((file, counter)) = shared
     {
-        crate::scan_template(&text, |base, expr| {
+        crate::scan_template(text, |base, expr| {
             if c.cancelled() {
                 return;
             }
@@ -713,10 +709,9 @@ impl WebProvider {
         if snap.version != s.document.version || snap.revision != s.revision {
             return Err(Status::Stale);
         }
-        let bytes = snap.text.len().saturating_mul(16).saturating_add(4096);
-        if bytes > cap {
-            return Err(Status::BudgetExceeded);
-        }
+        let mut budget = cap;
+        let _source = super::source_lease(h, snap.text.len(), &mut budget)?;
+        let mut extra = Vec::new();
         // Reuse the existing reservation without keeping both parsed views alive.
         let cached = self.cache.lock().unwrap().snapshot.take();
         let _lease = match cached {
@@ -725,23 +720,24 @@ impl WebProvider {
                 .reserve(if !matches!(scope, Search::Local) {
                     cap
                 } else {
-                    bytes
+                    cap - budget
                 })
                 .map_err(|_| Status::BudgetExceeded)?,
         };
         let text = &*snap.text;
         let mut project = crate::Project::at(root.clone());
 
-        let load = |key: &str, source: Arc<str>| match &self.shared {
-            Some(b) => b.view(h, &s.session_id, key, c),
-            None => parse(key, source, c, &s.workspace_id, None),
+        let mut live = Vec::new();
+        let load = |key: &str, source: Arc<str>, leases: &mut Vec<Lease>| match &self.shared {
+            Some(b) => b.view(h, &s.session_id, key, c, &source, leases),
+            None => parse(key, &source, c, &s.workspace_id, None),
         };
-        let mut view = load(uri, snap.text.clone())?;
+        let mut view = load(uri, snap.text.clone(), &mut live)?;
         let mut others = BTreeMap::new();
         let mut snapshots = BTreeMap::new();
         let mut available =
             std::collections::BTreeSet::from([project.relative(uri).ok_or(Status::Error)?]);
-        let mut budget = cap - bytes;
+
         if !matches!(scope, Search::Local) {
             let (mut files, manifest) =
                 super::inventory(h, &s.session_id, s.revision, c, self.require_manifest)?;
@@ -869,24 +865,19 @@ impl WebProvider {
                     continue;
                 }
                 pending.remove(&key);
-                let cost = data.text.len().saturating_mul(16).saturating_add(4096);
-                if cost > budget {
-                    if is_package(&key) {
-                        return Err(Status::BudgetExceeded);
-                    }
-                    continue;
-                }
-                budget -= cost;
+                let before = budget;
+                let additional = super::source_lease(h, data.text.len(), &mut budget)?;
                 if auto && key == AUTO {
                     view.auto_vue = auto_imports(&data.text).unwrap_or_default();
                 } else if key == "tsconfig.json" || is_package(&key) {
                     project.put(&key, &data.text)
                 } else {
-                    let mut parsed = load(&other, data.text.clone())?;
-                    parsed.text = Arc::default();
+                    let retained = live.len();
+                    let parsed = load(&other, data.text.clone(), &mut live)?;
                     if !required && parsed.heritage.is_empty() {
                         pending.insert(key, other);
-                        budget += cost;
+                        live.truncate(retained);
+                        budget = before;
                         continue;
                     }
                     if matches!(scope, Search::Members) {
@@ -946,6 +937,7 @@ impl WebProvider {
                         ),
                     );
                 }
+                extra.extend(additional);
                 snapshots.insert(
                     key,
                     (
