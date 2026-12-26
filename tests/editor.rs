@@ -201,3 +201,78 @@ fn ruoyi_shared_completion_revalidates_after_save() {
     c.cancel();
     assert_eq!(e.run(ticket(), &c).status, Status::Cancelled);
 }
+
+#[test]
+fn imported_call_uses_one_authorized_origin() {
+    let root = "file:///fixture/";
+    let uri = "file:///fixture/Test.vue";
+    let body = "<script setup lang='ts'>\r\nimport {users as load} from '@/index';\r\n/*😀*/ load('a', 1)\r\n</script>";
+    for (barrel, ok) in [
+        ("export {listUser as users} from './api'", true),
+        ("export type {listUser as users} from './api'", false),
+        ("export {listUser as users} from './missing'", false),
+        ("export * from './index'", false),
+        (
+            "export {listUser as users} from './api'; export {users} from './other'",
+            false,
+        ),
+    ] {
+        let files = [
+            ("Test.vue", body),
+            (
+                "tsconfig.json",
+                r#"{"compilerOptions":{"paths":{"@/*":["src/*"]}}}"#,
+            ),
+            ("src/index.ts", barrel),
+            (
+                "src/api.ts",
+                "export function listUser(key: string, n: number): boolean {return true}",
+            ),
+            ("src/other.ts", "export function users(): void {}"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (format!("{root}{k}"), v.into()))
+        .collect();
+        let p = create_provider(
+            Arc::new(MemoryHost::new(root, 4_000_000, 7, files)),
+            serde_json::json!({"rootUri":root}),
+        );
+        let h = p.attach("W", serde_json::json!({}), 1_000_000).unwrap();
+        let e = Editor::new(&h, "S", &|| 1, Some(&p));
+        let ask = |action| {
+            e.run(
+                e.query(
+                    "q",
+                    Some(Document {
+                        uri: uri.into(),
+                        version: 1,
+                    }),
+                    action,
+                    10,
+                ),
+                &Cancellation::default(),
+            )
+        };
+        let hover = ask(Action::Hover(Position {
+            line: 2,
+            character: 9,
+        }));
+        assert_eq!(hover.items.len(), usize::from(ok), "{barrel}");
+        if ok {
+            assert!(
+                matches!(&hover.items[0],Entry::Hover{declaration,source,signature,..} if declaration.start.character==7&&source.document.uri.ends_with("/api.ts")&&source.range.start.character==16&&signature.ends_with(": boolean"))
+            );
+            assert!(matches!(
+                &ask(Action::SignatureHelp(Position {
+                    line: 2,
+                    character: 17
+                }))
+                .items[..],
+                [Entry::SignatureHelp {
+                    active_parameter: Some(1),
+                    ..
+                }]
+            ));
+        }
+    }
+}
