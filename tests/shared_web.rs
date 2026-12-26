@@ -1047,3 +1047,37 @@ fn bound_draft_and_clean_manifest_use_distinct_facts() {
     }
     assert_eq!(web.parses(), 2);
 }
+
+#[test]
+fn vue_declaration_ranges_match_core_across_script_blocks() {
+    let rt = Runtime::new("W", ROOT, Arc::new(Budget::new(8_000_000))).unwrap();
+    let web = WebAnalysis::install(&rt, ROOT, 2_000_000).unwrap();
+    let (p, h) = connect(&rt, &web, "A");
+    let src = format!(
+        "<template>😀</template>\r\n<script lang='ts'>/*😀*/class Alpha {{}}\r\n</script>\r\n<script setup lang='ts'>{}/*😀*/class Beta {{\r\n}}</script>",
+        "//😄\r\n".repeat(250)
+    );
+    rt.apply(&[put("a.vue", &src)]).unwrap();
+    let uri = format!("{ROOT}a.vue");
+    let generation = || h.revision();
+    let hosted = Hosted::new(&h, "A", &generation, Some(&p));
+    let doc = Document {
+        version: h.read("A", &uri).unwrap().version,
+        uri,
+    };
+    let page = hosted.structure(
+        &hosted.query("span", doc, None, 10),
+        &Cancellation::default(),
+    );
+    assert_eq!(page.items.len(), 2);
+    for (row, name) in page.items.iter().zip(["Alpha", "Beta"]) {
+        let i = src.find(name).unwrap();
+        assert_eq!(row.selection.start, position(&src, i).unwrap());
+        assert_eq!(row.selection.end, position(&src, i + name.len()).unwrap());
+        assert_eq!(row.range.start, position(&src, i - 6).unwrap());
+        assert_eq!(
+            row.range.end,
+            position(&src, i + src[i..].find('}').unwrap() + 1).unwrap()
+        );
+    }
+}
