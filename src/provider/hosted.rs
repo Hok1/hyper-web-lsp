@@ -26,6 +26,9 @@ pub(super) struct View<'a> {
     accesses: Vec<(usize, usize, String)>,
     pub(super) syntax: Vec<(usize, usize)>,
     pub(super) redundant: Vec<usize>,
+    pub(super) mismatches: Vec<(usize, usize, String)>,
+    #[serde(skip)]
+    check_initializers: bool,
     pub(super) format: Vec<super::format::Hint>,
     #[serde(skip)]
     text: Arc<str>,
@@ -43,6 +46,41 @@ fn annotation(n: Node, s: &str, key: &str) -> Option<String> {
         .trim();
     (!value.is_empty()).then(|| value.into())
 }
+fn literal_mismatch(n: Node, body: &str, base: usize) -> Option<(usize, usize, String)> {
+    let value = n.child_by_field_name("value")?;
+    let expected = annotation(n, body, "type")?;
+    if !matches!(
+        expected.as_str(),
+        "string" | "number" | "boolean" | "bigint"
+    ) {
+        return None;
+    }
+    let actual = match value.kind() {
+        "string" | "template_string" => "string",
+        "true" | "false" => "boolean",
+        "number" if body[value.byte_range()].ends_with('n') => "bigint",
+        "number" => "number",
+        _ => return None,
+    };
+    if actual == expected {
+        return None;
+    }
+    let suppressed = body[..value.start_byte()]
+        .rsplit('\n')
+        .skip(1)
+        .map(str::trim)
+        .take_while(|line| line.is_empty() || line.starts_with("//") || line.ends_with("*/"))
+        .any(|line| line.contains("@ts-ignore") || line.contains("@ts-expect-error"));
+    if suppressed {
+        return None;
+    }
+    Some((
+        base + value.start_byte(),
+        base + value.end_byte(),
+        format!("Cannot assign {actual} to {expected}"),
+    ))
+}
+
 // Only a single static property access on an imported namespace can
 // identify a member. Never flatten computed expressions or chained values.
 fn heritage_name(ty: Node, body: &str) -> Option<String> {
@@ -138,6 +176,12 @@ impl View<'_> {
                 base + args.end_byte(),
                 commas,
             ));
+        }
+        if self.check_initializers
+            && n.kind() == "variable_declarator"
+            && let Some(issue) = literal_mismatch(n, body, base)
+        {
+            self.mismatches.push(issue);
         }
         if n.kind() == "empty_statement"
             && n.parent().is_some_and(|p| p.kind() == "program")
@@ -466,6 +510,8 @@ pub(super) fn parse<'a>(
         accesses: vec![],
         syntax: vec![],
         redundant: vec![],
+        mismatches: Vec::new(),
+        check_initializers: false,
         format: vec![],
         text: text.clone(),
         rows: vec![],
@@ -496,16 +542,20 @@ pub(super) fn parse<'a>(
                 break;
             };
             view.gap |= attrs.contains("src=");
-            blocks.push((text.len() - tail.len(), body));
+            static LANG: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+                regex::Regex::new(r#"(?:^|\s)lang\s*=\s*(?:"tsx?"|'tsx?'|tsx?)(?:\s|$)"#).unwrap()
+            });
+            let typed = LANG.is_match(attrs);
+            blocks.push((text.len() - tail.len(), body, typed));
             rest = next;
         }
     } else if matches!(uri.rsplit('.').next(), Some("ts" | "js" | "tsx" | "jsx")) {
-        blocks.push((0, &*text))
+        blocks.push((0, &*text, uri.ends_with(".ts") || uri.ends_with(".tsx")))
     } else {
         return Err(Status::Unsupported);
     }
     let mut syntax_gap = false;
-    for (base, body) in blocks {
+    for (base, body, typed) in blocks {
         view.scripts.push((base, base + body.len()));
         if c.cancelled() {
             return Err(Status::Cancelled);
@@ -520,6 +570,13 @@ pub(super) fn parse<'a>(
         }
 
         syntax_gap |= tree.root_node().has_error();
+        view.check_initializers = typed
+            && !tree.root_node().has_error()
+            && !tree
+                .root_node()
+                .named_children(&mut tree.root_node().walk())
+                .take_while(|node| node.kind() == "comment")
+                .any(|node| body[node.byte_range()].contains("@ts-nocheck"));
         view.visit(tree.root_node(), body, base, None, &module, 0)?;
         if tree.root_node().has_error()
             && !view.gap

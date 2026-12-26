@@ -740,3 +740,42 @@ fn explicit_generic_return_uses_call_site_package_and_parameter_index() {
         }
     }
 }
+
+#[test]
+fn vue_primitive_type_errors_are_anchored_to_initializers() {
+    let text = concat!(
+        "<template>😀</template>\r\n<script setup lang='ts'>\r\n",
+        "const a:number='😀', b:boolean=1, c:string=false;\r\n",
+        "const d:number=1, e:number|string='ok', f:string=unknown(), g:any=true;\r\n",
+        "// @ts-expect-error intentional\r\nconst h:number='ignored';\r\n</script>"
+    );
+    let page = run(text, Action::Diagnostics(Scope::File));
+    assert_eq!(page.status, Status::Partial);
+    assert_eq!(page.items.len(), 3);
+    for (item, bad) in page.items.iter().zip(["'😀'", "1", "false"]) {
+        let at = text.find(bad).unwrap();
+        let Entry::Diagnostic {
+            rule,
+            location,
+            fix_ids,
+            severity,
+            ..
+        } = item
+        else {
+            panic!()
+        };
+        assert_eq!(rule, "web.incompatible-initializer");
+        assert!(matches!(severity, Severity::Error));
+        assert_eq!(location.range.start, position(text, at).unwrap());
+        assert_eq!(location.range.end, position(text, at + bad.len()).unwrap());
+        assert!(fix_ids.is_empty());
+    }
+    let quoted = "<script lang = 'ts'>const s='@ts-nocheck';const a:string=1;</script>";
+    assert_eq!(run(quoted, Action::Diagnostics(Scope::File)).items.len(), 1);
+    for js in [
+        "<script setup>const n:number='bad';</script>",
+        "<script lang='ts'>// @ts-nocheck\nconst n:number='bad';</script>",
+    ] {
+        assert!(run(js, Action::Diagnostics(Scope::File)).items.is_empty());
+    }
+}
