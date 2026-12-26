@@ -118,7 +118,7 @@ fn main() {
     let base = Url::from_directory_path(&root).unwrap();
     let mode = args[2].as_str();
     let group = args[3].as_str();
-    let disk = matches!(mode, "cached" | "cached-edit");
+    let disk = matches!(mode, "cached" | "cached-edit" | "manifest-cached");
     assert!(matches!(mode, "shared" | "legacy" | "manifest") || disk);
     assert!(matches!(
         group,
@@ -185,8 +185,13 @@ fn main() {
             Runtime::new("W1", base.as_str(), budget.clone()).unwrap()
         };
         let web = WebAnalysis::install(&rt, base.as_str(), 4_000_000).unwrap();
-        rt.apply(&[Change::Rescan { files }]).unwrap();
-        let p = web.provider(rt.session("S1").unwrap()).unwrap();
+        let p = if mode == "manifest-cached" {
+            web.provider_with_files(rt.session("S1").unwrap(), Arc::new(Manifest(files)))
+                .unwrap()
+        } else {
+            rt.apply(&[Change::Rescan { files }]).unwrap();
+            web.provider(rt.session("S1").unwrap()).unwrap()
+        };
         shared = Some((rt, web));
         p
     } else {
@@ -218,7 +223,7 @@ fn main() {
     }
     let mut update_us = None;
     if let Some(change) = edit
-        && !matches!(mode, "cached" | "manifest")
+        && !matches!(mode, "cached" | "manifest" | "manifest-cached")
     {
         assert!(first.iter().any(|f| f.uri == api
             && f.method == "GET"

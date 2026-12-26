@@ -288,7 +288,7 @@ impl WebProvider {
                 && !path.ends_with(".json")
                 && !path.ends_with(".yaml")
             {
-                let file = binding.file(uri, c, defer)?;
+                let file = binding.file(h, &r.session_id, uri, c, defer)?;
                 project.record_input(path, &s.text);
                 project.files.insert(path.into(), file.into());
                 project.texts.insert(path.into(), s.text);
@@ -432,7 +432,9 @@ fn inventory(
     });
     match result {
         Ok(()) => Ok((uris, true)),
-        Err(Error::Unavailable) if !required && uris.is_empty() => Ok((h.list(), false)),
+        Err(Error::Unavailable) if !h.has_manifest() && !required && uris.is_empty() => {
+            Ok((h.list(), false))
+        }
         Err(Error::Cancelled) => Err(Status::Cancelled),
         Err(Error::Stale | Error::Denied) => Err(Status::Stale),
         Err(Error::BudgetExceeded) => Err(Status::BudgetExceeded),
@@ -499,7 +501,20 @@ impl WebProvider {
             if (gap || dynamic) && !crate::http::may_call(&snap.text) {
                 return Ok(());
             }
-            one.put(&path, &snap.text);
+            if let Some(b) = &self.shared {
+                match b.file(h, &r.session_id, uri, c, true) {
+                    Ok(file) => {
+                        one.files.insert(path.clone(), file.into());
+                    }
+                    Err(Status::BudgetExceeded) => one.put(&path, &snap.text),
+                    Err(Status::Stale) => return Err(Error::Stale),
+                    Err(Status::Cancelled) => return Err(Error::Cancelled),
+                    Err(_) => return Err(Error::Invalid),
+                }
+            } else {
+                one.put(&path, &snap.text);
+            }
+
             let file = one.files.get(&path).ok_or(Error::Invalid)?;
             gap |= file.incomplete;
             for (method, url, start, len, exact) in &file.calls {
@@ -535,7 +550,9 @@ impl WebProvider {
         });
         match result {
             Ok(()) => {}
-            Err(Error::Unavailable) if !self.require_manifest && !visited => return Ok(None),
+            Err(Error::Unavailable) if !h.has_manifest() && !self.require_manifest && !visited => {
+                return Ok(None);
+            }
             Err(Error::Cancelled) => return Err(Status::Cancelled),
             Err(Error::BudgetExceeded) => return Err(Status::BudgetExceeded),
             Err(Error::Stale | Error::Denied | Error::Missing) => return Err(Status::Stale),

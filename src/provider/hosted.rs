@@ -602,7 +602,7 @@ impl WebProvider {
         let mut project = crate::Project::at(root.clone());
 
         let load = |key: &str, source: Arc<str>| match &self.shared {
-            Some(b) => b.view(key, c),
+            Some(b) => b.view(h, &s.session_id, key, c),
             None => parse(key, source, c, &s.workspace_id, None),
         };
         let view = load(uri, snap.text.clone())?;

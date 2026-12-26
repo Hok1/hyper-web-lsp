@@ -227,7 +227,7 @@ impl EditorProvider for WebProvider {
         }
         let _lease = h.reserve(bytes).map_err(|_| Status::BudgetExceeded)?;
         let view = match &self.shared {
-            Some(b) => b.view(uri, c)?,
+            Some(b) => b.view(h, &q.session_id, uri, c)?,
             None => hosted::parse(uri, snap.text.clone(), c, &q.workspace_id, None)?,
         };
         match &q.action {

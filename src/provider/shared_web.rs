@@ -91,6 +91,17 @@ impl WebAnalysis {
     pub fn parses(&self) -> usize {
         self.parses.load(Ordering::Relaxed)
     }
+    /// Bind after synchronization. Recreate this provider when the authorized snapshot changes.
+    pub fn provider_with_files(
+        &self,
+        session: Arc<Session>,
+        files: Arc<dyn shared::WorkspaceFiles>,
+    ) -> Result<WebProvider> {
+        let mut p = self.provider(session.clone())?;
+        p.host = session.handle_with_files(files).host;
+        p.require_manifest = true;
+        Ok(p)
+    }
     pub fn provider(&self, session: Arc<Session>) -> Result<WebProvider> {
         if session.handle().workspace != self.scope {
             return Err(Error::Denied);
@@ -106,24 +117,36 @@ impl WebAnalysis {
 }
 
 impl Binding {
-    fn facts(&self, uri: &str, c: &Cancellation) -> std::result::Result<Arc<Facts>, Status> {
-        self.session
-            .view(&self.spec, uri)
-            .and_then(|view| self.session.facts(&view, c))
-            .map_err(|err| match err {
-                Error::BudgetExceeded => Status::BudgetExceeded,
-                Error::Cancelled => Status::Cancelled,
-                Error::Stale | Error::Missing | Error::Denied => Status::Stale,
-                _ => Status::Error,
-            })
+    fn facts(
+        &self,
+        h: &Handle,
+        session: &str,
+        uri: &str,
+        c: &Cancellation,
+    ) -> std::result::Result<Arc<Facts>, Status> {
+        if h.has_manifest() {
+            h.file_facts(session, &self.spec, uri, c)
+        } else {
+            self.session
+                .view(&self.spec, uri)
+                .and_then(|view| self.session.facts(&view, c))
+        }
+        .map_err(|err| match err {
+            Error::BudgetExceeded => Status::BudgetExceeded,
+            Error::Cancelled => Status::Cancelled,
+            Error::Stale | Error::Missing | Error::Denied => Status::Stale,
+            _ => Status::Error,
+        })
     }
     pub fn file(
         &self,
+        h: &Handle,
+        session: &str,
         uri: &str,
         c: &Cancellation,
         routes_only: bool,
     ) -> std::result::Result<crate::File, Status> {
-        let data = self.facts(uri, c)?;
+        let data = self.facts(h, session, uri, c)?;
         if routes_only {
             // Decode only the route projection of the same immutable record.
             // Never retain this incomplete File in the navigation cache.
@@ -144,10 +167,12 @@ impl Binding {
     }
     pub fn view(
         &self,
+        h: &Handle,
+        session: &str,
         uri: &str,
         c: &Cancellation,
     ) -> std::result::Result<hosted::View<'static>, Status> {
-        let data = self.facts(uri, c)?;
+        let data = self.facts(h, session, uri, c)?;
         let (_, view): (serde::de::IgnoredAny, hosted::View) =
             serde_json::from_slice(data.as_slice()).map_err(|_| Status::Error)?;
         Ok(view)
