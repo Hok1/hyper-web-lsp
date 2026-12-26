@@ -74,7 +74,7 @@ impl View<'_> {
         if self.cancel.is_some_and(Cancellation::cancelled) {
             return Err(Status::Cancelled);
         }
-        if depth > 80 || self.rows.len() >= 2000 {
+        if depth > 80 {
             self.gap = true;
             return Ok(());
         }
@@ -255,10 +255,6 @@ impl View<'_> {
                         let implements = clause.kind() == "implements_clause";
                         for ty in clause.named_children(&mut clause.walk()) {
                             if let Some(base_name) = heritage_name(ty, body) {
-                                if self.heritage.len() >= 2000 {
-                                    self.gap = true;
-                                    return Ok(());
-                                }
                                 self.heritage.push((index, base_name, implements));
                             }
                         }

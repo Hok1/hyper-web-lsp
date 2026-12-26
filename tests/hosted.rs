@@ -184,3 +184,26 @@ fn no_namespace_leak() {
             .is_empty()
     );
 }
+
+#[test]
+fn visible_after_two_thousand_declarations() {
+    let mut source = "var a;\n".repeat(2000);
+    source.push_str("function last() {}");
+    let (p, h, d) = setup("large.ts", &source);
+    let v = Hosted::new(&h, "S", &|| 1, Some(&p));
+    let page = v.structure(
+        &v.query(
+            "tail",
+            d,
+            Some(Range {
+                start: pos(2000, 0),
+                end: pos(2000, 17),
+            }),
+            1,
+        ),
+        &Cancellation::default(),
+    );
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].name, "last");
+    assert_eq!(page.items[0].selection.start, pos(2000, 9));
+}
