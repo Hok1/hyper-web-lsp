@@ -755,3 +755,51 @@ fn released_batch_requires_fresh_authorization() {
     #[cfg(feature = "persistent")]
     std::fs::remove_dir_all(path).unwrap();
 }
+
+#[cfg(all(windows, feature = "persistent"))]
+#[test]
+fn saved_batch_feeds_provider_after_release_and_reopen() {
+    let path = std::env::temp_dir().join(format!(
+        "web-batch-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir(&path).unwrap();
+    let budget = Arc::new(Budget::new(8_000_000));
+    let c = Cancellation::default();
+    let uris = [URI, "file:///fixture/b.js"];
+    for round in 0..3 {
+        let rt = Runtime::open_cached("W", ROOT, budget.clone(), &path, 4_000_000).unwrap();
+        let web = WebAnalysis::install(&rt, ROOT, 2_000_000).unwrap();
+        let session = rt.session("A").unwrap();
+        let p = web.provider(session.clone()).unwrap();
+        let h = p.attach("W", json!({}), 1_000_000).unwrap();
+        let route = if round == 2 { "/new" } else { "/old" };
+        rt.apply(&[
+            saved("export class Base {}"),
+            put("b.js", &format!("fetch('{route}')")),
+        ])
+        .unwrap();
+        let revision = h.revision();
+        let views = uris.map(|uri| session.view(web.spec(), uri).unwrap());
+        assert!(matches!(session.facts_batch(&[], &c), Err(Error::Invalid)));
+        assert_eq!(session.facts_batch(&views, &c).unwrap().len(), 2);
+        let expected = [2, 0, 1][round];
+        assert_eq!(web.parses(), expected);
+        assert_eq!(rt.cache_stats().unwrap().hits, [0, 2, 1][round]);
+        assert!(symbols(&p, &h, "A").items.iter().any(|i| i.name == "Base"));
+        let page = p.routes_page(&h, &route_request(&h, "/"), &c).unwrap();
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].path, route);
+        assert_eq!(web.parses(), expected);
+        rt.release_saved(&session, revision, &uris, &c).unwrap();
+        assert!(session.facts_batch(&views, &c).is_err());
+        assert!(uris.iter().all(|uri| h.read("A", uri).is_err()));
+        p.release(&h, None, "done");
+    }
+    assert_eq!(budget.in_use(), 0);
+    std::fs::remove_dir_all(path).unwrap();
+}
