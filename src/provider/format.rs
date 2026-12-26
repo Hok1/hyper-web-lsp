@@ -257,11 +257,29 @@ pub(super) fn edits(
                 let imports = text.as_bytes()[a] == b'{';
                 let start = text[..a].rfind('\n').map_or(0, |i| i + 1);
                 let end = text[b..].find(['\r', '\n']).map_or(text.len(), |i| b + i);
-                if text[start..end]
-                    .chars()
-                    .take(width.saturating_add(1))
-                    .count()
-                    <= width
+                let limit = width.saturating_add(1);
+                let columns = if imports && let Some(space) = rules.bracket_spacing {
+                    // Measure the same normalized delimiters and separators
+                    // that would be applied if this import stayed inline.
+                    let mut count = text[start..a + 1]
+                        .chars()
+                        .chain(text[b - 1..end].chars())
+                        .take(limit)
+                        .count()
+                        + 2 * usize::from(space);
+                    let inner = text[a + 1..b - 1].trim_end();
+                    count += usize::from(inner.ends_with(','));
+                    for (idx, part) in inner.trim_end_matches(',').split(',').enumerate() {
+                        if c.cancelled() {
+                            return Err(Status::Cancelled);
+                        }
+                        count += 2 * usize::from(idx > 0) + part.trim().chars().count();
+                    }
+                    count
+                } else {
+                    text[start..end].chars().take(limit).count()
+                };
+                if columns <= width
                     || !imports && !text[b..end].trim().is_empty() && text[b..end].trim() != ";"
                 {
                     continue;
@@ -294,8 +312,11 @@ pub(super) fn edits(
             }
             Hint::Space(a, _) | Hint::BraceSpace(a, _) if a < wrapped_until => continue,
             Hint::BraceSpace(a, b) => {
-                let Some(space) = rules.bracket_spacing else {
-                    continue;
+                let space = match rules.bracket_spacing {
+                    Some(space) => space,
+                    // Preserve the original comma separator rule by default.
+                    None if text[..a].ends_with(',') => true,
+                    None => continue,
                 };
                 (a, b, if space { " ".into() } else { String::new() })
             }
