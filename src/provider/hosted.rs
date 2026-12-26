@@ -20,6 +20,8 @@ pub(super) struct View<'a> {
     pub(super) literals: Vec<(usize, usize)>,
     trailing_access: Option<usize>,
     bindings: BTreeMap<usize, (String, bool)>,
+    // Only unconstrained parameters and explicit, simple reference arguments.
+    generics: BTreeMap<usize, Vec<String>>,
     pub(super) field_types: BTreeMap<usize, String>,
     accesses: Vec<(usize, usize, String)>,
     pub(super) syntax: Vec<(usize, usize)>,
@@ -301,6 +303,32 @@ impl View<'_> {
             let range = self.span(full, base)?;
             let selection = self.span(id, base)?;
             let index = self.rows.len();
+            if kind == "function"
+                && let Some(params) = callable.child_by_field_name("type_parameters")
+            {
+                let names: Option<Vec<_>> = params
+                    .named_children(&mut params.walk())
+                    .map(|p| {
+                        let name = p.child_by_field_name("name")?;
+                        (name.byte_range() == p.byte_range())
+                            .then(|| body[name.byte_range()].to_owned())
+                    })
+                    .collect();
+                // Presence matters: a rejected parameter list must still
+                // shadow imports with the same spelling.
+                self.generics.insert(
+                    index,
+                    names
+                        .filter(|names| {
+                            names
+                                .iter()
+                                .collect::<std::collections::BTreeSet<_>>()
+                                .len()
+                                == names.len()
+                        })
+                        .unwrap_or_default(),
+                );
+            }
             if kind == "property"
                 && let Some(ty) = annotation(n, body, "type")
             {
@@ -320,6 +348,19 @@ impl View<'_> {
                     .and_then(|v| v.child_by_field_name("function"))
                     .filter(|v| v.kind() == "identifier")
                 {
+                    if let Some(args) = f
+                        .parent()
+                        .and_then(|call| call.child_by_field_name("type_arguments"))
+                    {
+                        let names: Option<Vec<_>> = args
+                            .named_children(&mut args.walk())
+                            .map(|arg| {
+                                (arg.kind() == "type_identifier")
+                                    .then(|| body[arg.byte_range()].to_owned())
+                            })
+                            .collect();
+                        self.generics.insert(index, names.unwrap_or_default());
+                    }
                     self.bindings
                         .insert(index, (body[f.byte_range()].into(), true));
                 }
@@ -420,6 +461,7 @@ pub(super) fn parse<'a>(
         literals: vec![],
         trailing_access: None,
         bindings: Default::default(),
+        generics: Default::default(),
         field_types: Default::default(),
         accesses: vec![],
         syntax: vec![],
@@ -1313,17 +1355,25 @@ pub(super) fn members<'a, 'b>(
         if decl.kind != "function" {
             return None;
         }
-        // The signature starts at the type parameter list when present.
-        // A generic can shadow an imported interface of the same name.
-        if !decl
-            .signature
-            .as_ref()?
-            .strip_prefix(&decl.name)?
-            .starts_with('(')
-        {
-            return None;
-        }
-        let name = decl.return_type.as_ref()?;
+        let returned = decl.return_type.as_ref()?;
+        let index = owner
+            .rows
+            .iter()
+            .position(|d| d.symbol_id == decl.symbol_id)?;
+        let (source, owner, name) = if let Some(params) = owner.generics.get(&index) {
+            // Resolve the argument in the calling module, not the factory.
+            let args = view.generics.get(&idx)?;
+            if params.len() != args.len() {
+                return None;
+            }
+            let position = params.iter().position(|p| p == returned)?;
+            (doc, view, &args[position])
+        } else {
+            if view.generics.contains_key(&idx) {
+                return None;
+            }
+            (source, owner, returned)
+        };
         if let Some((spec, id)) = owner.imports.imports.get(name) {
             if owner
                 .rows

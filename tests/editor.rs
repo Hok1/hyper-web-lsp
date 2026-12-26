@@ -674,3 +674,69 @@ fn vue_loop_and_slot_shadow_only_their_subtree() {
         [true, true, false, false, false, false, false, true]
     );
 }
+
+#[test]
+fn explicit_generic_return_uses_call_site_package_and_parameter_index() {
+    let root = "file:///fixture/";
+    let uri = "file:///fixture/Page.vue";
+    for (args, hit) in [
+        ("<Other,Person>", true),
+        ("<Person,Other>", false),
+        ("<Person>", false),
+        ("<Other,Missing>", false),
+        ("", false),
+        ("<Other,Person | Other>", false),
+    ] {
+        let text = format!(
+            "<template>😀 {{{{ user.na }}}}</template>\r\n<script setup lang='ts'>import type {{User as Person}} from '@app/ui';import {{load}} from './index'; interface Other {{id:number}} const user=load{args}();</script>"
+        );
+        let files = [
+            ("Page.vue", text.as_str()),
+            ("index.ts", "export {create as load} from './factory'"),
+            (
+                "factory.ts",
+                "interface Person {nasty:string} export function create<K,V>(): V {throw 1}",
+            ),
+            ("package.json", r#"{"workspaces":["packages/*"]}"#),
+            (
+                "packages/ui/package.json",
+                r#"{"name":"@app/ui","types":"./api.ts"}"#,
+            ),
+            ("packages/ui/api.ts", "export interface User {name:string}"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (format!("{root}{k}"), v.into()))
+        .collect();
+        let p = create_provider(
+            Arc::new(MemoryHost::new(root, 4_000_000, 7, files)),
+            serde_json::json!({"rootUri":root}),
+        );
+        let h = p.attach("W", serde_json::json!({}), 1_000_000).unwrap();
+        let e = Editor::new(&h, "S", &|| 1, Some(&p));
+        let at = position(&text, text.find("user.na").unwrap() + 7).unwrap();
+        let page = e.run(
+            e.query(
+                "generic",
+                Some(Document {
+                    uri: uri.into(),
+                    version: 1,
+                }),
+                Action::Completion {
+                    position: at,
+                    trigger: None,
+                },
+                10,
+            ),
+            &Cancellation::default(),
+        );
+        assert_eq!(page.status, Status::Partial);
+        if hit {
+            assert!(
+                matches!(&page.items[..],[Entry::Completion{label,replace,..}] if label=="name"&&replace.range.end==at),
+                "{args}"
+            );
+        } else {
+            assert!(page.items.is_empty(), "{args}");
+        }
+    }
+}
