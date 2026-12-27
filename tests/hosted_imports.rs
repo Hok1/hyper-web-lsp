@@ -565,3 +565,48 @@ fn nested_paths_bind_both_relation_directions_without_inheriting_a_root_decoy() 
         }
     }
 }
+
+#[test]
+fn deep_shared_reexports_prove_one_origin_or_stay_partial() {
+    for (side, expected) in [
+        ("export * from './layer0'", 2),
+        ("export * from './missing'", 0),
+        ("export * from './index'", 0),
+        (
+            "export interface Api {} export class Base {run(n:number): void {}}",
+            0,
+        ),
+    ] {
+        let mut files=vec![
+            ("app.ts".to_string(),"import {Api,Base} from './index'; class Service extends Base implements Api {override run(v:number): void {}}".to_string()),
+            ("index.ts".into(),"export * from './layer0'; export * from './side'".into()),
+            ("side.ts".into(),side.into()),
+            ("layer40.ts".into(),"export interface Api {} export class Base {run(n:number): void {}}".into()),
+        ];
+        for i in 0..40 {
+            files.push((
+                format!("layer{i}.ts"),
+                format!("export {{Api,Base}} from './layer{}'", i + 1),
+            ));
+        }
+        let refs = files
+            .iter()
+            .map(|(p, t)| (p.as_str(), t.as_str()))
+            .collect::<Vec<_>>();
+        let (p, h) = setup(&refs);
+        let v = Hosted::new(&h, "S", &|| 1, Some(&p));
+        let edges = links(&v, "app.ts");
+        assert_eq!(edges.len(), expected, "{side}");
+        assert!(edges.iter().all(|e| e.target.document == doc("layer40.ts")));
+        let reverse = links(&v, "layer40.ts");
+        assert_eq!(reverse.len(), expected, "{side}");
+        for edge in edges {
+            assert!(
+                reverse
+                    .iter()
+                    .any(|r| r.source.symbol_id == edge.target.symbol_id
+                        && r.target.symbol_id == edge.source.symbol_id)
+            );
+        }
+    }
+}
