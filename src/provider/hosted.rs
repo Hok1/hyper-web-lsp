@@ -858,7 +858,12 @@ impl WebProvider {
 
         let mut live = Vec::new();
         let load = |key: &str, source: Arc<str>, leases: &mut Vec<Lease>| match &self.shared {
-            Some(b) => b.view(h, &s.session_id, key, c, &source, leases),
+            Some(b) => b
+                .view(h, &s.session_id, key, c, &source, leases)
+                .map(|mut view| {
+                    view.cancel = Some(c);
+                    view
+                }),
             None => parse(key, &source, c, &s.workspace_id, None, &mut |_| Ok(())),
         };
         let mut view = load(uri, snap.text.clone(), &mut live)?;
@@ -1433,88 +1438,58 @@ fn cross<'a>(
 type Modules<'a, 'b> = BTreeMap<&'a str, (&'a Document, &'a View<'b>)>;
 type Origin<'a, 'b> = (&'a Document, &'a View<'b>, &'a Declaration);
 
-struct ExportSearch<'s, 'a, 'b> {
-    project: &'s crate::Project,
-    modules: &'s Modules<'a, 'b>,
-    available: &'s std::collections::BTreeSet<String>,
-    type_ok: bool,
-    remaining: usize,
+enum ExportStep<'a> {
+    Local(&'a Declaration),
+    Forward(&'a str, &'a str),
+    Stars(&'a [String]),
 }
 
-impl<'a, 'b> ExportSearch<'_, 'a, 'b> {
-    // Ok(None) proves absence. A missing input, cycle, conflict or exhausted
-    // search must instead invalidate the whole proof, including sibling hits.
-    fn find(
-        &mut self,
-        source: &str,
-        spec: &str,
-        id: &str,
-        depth: usize,
-    ) -> std::result::Result<Option<Origin<'a, 'b>>, ()> {
-        if depth >= 32 || self.remaining == 0 {
-            return Err(());
-        }
-        self.remaining -= 1;
-        let targets = self
-            .project
-            .candidates(source, spec, true, Some(self.available));
-        let [target] = targets.as_slice() else {
-            return Err(());
-        };
-        let (path, &(doc, v)) = self.modules.get_key_value(target.as_str()).ok_or(())?;
-        if v.gap || (!self.type_ok && v.type_exports.contains(id)) {
-            return Err(());
-        }
-        let export = v.imports.exports.get(id);
-        if export.is_some() && v.exported.iter().any(|i| v.rows[*i].name == id) {
-            return Err(());
-        }
-        let mut name = id;
-        if let Some((src, target)) = export {
-            if !src.is_empty() {
-                return self.find(path, src, target, depth + 1)?.map(Some).ok_or(());
-            }
-            name = target;
-        }
-        let mut matches = v
-            .rows
-            .iter()
-            .enumerate()
-            .filter(|(_, d)| d.parent_id.is_none() && d.name == name);
-        if let Some((i, d)) = matches.next() {
-            if matches.next().is_some()
-                || v.excluded.contains(&i)
-                || v.imports.imports.contains_key(name)
-                || v.namespaces.contains_key(name)
-                || (export.is_none() && !v.exported.contains(&i))
-            {
-                return Err(());
-            }
-            return Ok(Some((doc, v, d)));
-        }
-        if export.is_some() {
-            if !self.type_ok && v.imports.type_imports.contains(name) {
-                return Err(());
-            }
-            let (src, target) = v.imports.imports.get(name).ok_or(())?;
-            return self.find(path, src, target, depth + 1)?.map(Some).ok_or(());
-        }
-        if name == "default" {
-            return Ok(None);
-        }
-        let mut origin: Option<Origin<'a, 'b>> = None;
-        for src in &v.imports.stars {
-            if let Some(hit) = self.find(path, src, name, depth + 1)? {
-                if let Some(prior) = origin
-                    && (prior.0 != hit.0 || prior.2.symbol_id != hit.2.symbol_id)
-                {
-                    return Err(());
-                }
-                origin = Some(hit);
-            }
-        }
-        Ok(origin)
+fn export_step<'a>(
+    v: &'a View<'_>,
+    id: &str,
+    type_ok: bool,
+) -> std::result::Result<ExportStep<'a>, ()> {
+    if v.gap || (!type_ok && v.type_exports.contains(id)) {
+        return Err(());
     }
+    let export = v.imports.exports.get(id);
+    if export.is_some() && v.exported.iter().any(|i| v.rows[*i].name == id) {
+        return Err(());
+    }
+    let mut name = id;
+    if let Some((src, target)) = export {
+        if !src.is_empty() {
+            return Ok(ExportStep::Forward(src, target));
+        }
+        name = target;
+    }
+    let mut matches = v
+        .rows
+        .iter()
+        .enumerate()
+        .filter(|(_, d)| d.parent_id.is_none() && d.name == name);
+    if let Some((i, d)) = matches.next() {
+        if matches.next().is_some()
+            || v.excluded.contains(&i)
+            || v.imports.imports.contains_key(name)
+            || v.namespaces.contains_key(name)
+            || (export.is_none() && !v.exported.contains(&i))
+        {
+            return Err(());
+        }
+        return Ok(ExportStep::Local(d));
+    }
+    if export.is_some() {
+        if !type_ok && v.imports.type_imports.contains(name) {
+            return Err(());
+        }
+        let (src, target) = v.imports.imports.get(name).ok_or(())?;
+        return Ok(ExportStep::Forward(src, target));
+    }
+    if name == "default" {
+        return Ok(ExportStep::Stars(&[]));
+    }
+    Ok(ExportStep::Stars(&v.imports.stars))
 }
 
 fn resolve_export<'a, 'b>(
@@ -1526,16 +1501,76 @@ fn resolve_export<'a, 'b>(
     id: &str,
     type_ok: bool,
 ) -> Option<Origin<'a, 'b>> {
-    ExportSearch {
-        project,
-        modules,
-        available,
-        type_ok,
-        remaining: 64,
+    // A completed proof may be shared by multiple star paths. Re-entering
+    // an active (module, exported name) instead means a cycle, not absence.
+    enum Work<'s> {
+        Visit(&'s str, &'s str, &'s str),
+        Finish((&'s str, &'s str), usize, bool),
     }
-    .find(source, spec, id, 0)
-    .ok()
-    .flatten()
+    enum Proof<T> {
+        Active,
+        Done(Option<T>),
+    }
+    let mut work = vec![Work::Visit(source, spec, id)];
+    let mut proofs = BTreeMap::new();
+    let mut results: Vec<Option<Origin<'a, 'b>>> = Vec::new();
+    while let Some(task) = work.pop() {
+        match task {
+            Work::Visit(from, request, name) => {
+                let targets = project.candidates(from, request, true, Some(available));
+                let [target] = targets.as_slice() else {
+                    return None;
+                };
+                let (&path, &(doc, v)) = modules.get_key_value(target.as_str())?;
+                if v.cancel.is_some_and(Cancellation::cancelled) {
+                    return None;
+                }
+                let key = (path, name);
+                match proofs.get(&key) {
+                    Some(Proof::Active) => return None,
+                    Some(Proof::Done(value)) => {
+                        results.push(*value);
+                        continue;
+                    }
+                    None => {}
+                }
+                match export_step(v, name, type_ok).ok()? {
+                    ExportStep::Local(d) => {
+                        let hit = Some((doc, v, d));
+                        proofs.insert(key, Proof::Done(hit));
+                        results.push(hit);
+                    }
+                    ExportStep::Forward(src, target) => {
+                        proofs.insert(key, Proof::Active);
+                        work.push(Work::Finish(key, results.len(), true));
+                        work.push(Work::Visit(path, src, target));
+                    }
+                    ExportStep::Stars(stars) => {
+                        proofs.insert(key, Proof::Active);
+                        work.push(Work::Finish(key, results.len(), false));
+                        work.extend(stars.iter().rev().map(|src| Work::Visit(path, src, name)));
+                    }
+                }
+            }
+            Work::Finish(key, start, required) => {
+                let mut origin: Option<Origin<'a, 'b>> = None;
+                for hit in results.drain(start..).flatten() {
+                    if let Some(prior) = origin
+                        && (prior.0 != hit.0 || prior.2.symbol_id != hit.2.symbol_id)
+                    {
+                        return None;
+                    }
+                    origin = Some(hit);
+                }
+                if required && origin.is_none() {
+                    return None;
+                }
+                proofs.insert(key, Proof::Done(origin));
+                results.push(origin);
+            }
+        }
+    }
+    results.pop().flatten()
 }
 
 fn primitive(s: &str) -> bool {
