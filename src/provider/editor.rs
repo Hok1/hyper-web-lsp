@@ -234,10 +234,11 @@ impl EditorProvider for WebProvider {
                         .scripts
                         .iter()
                         .any(|&(start, end)| start <= a && b <= end)
-                        && !view
+                        && (!view
                             .literals
                             .iter()
                             .any(|&(start, end)| start < at && at <= end)
+                            || view.interpolated_call(text, a, b))
                         && !text[..a].trim_end().ends_with('.')
                     {
                         // Only an existing, lexically proven callee can reuse the
