@@ -404,3 +404,47 @@ fn deep_definition_and_reverse_references_follow_the_same_export_chain() {
     assert_eq!(cycle["items"], json!([]));
     assert_eq!(p.query(&q, true)["status"], "cancelled");
 }
+
+#[test]
+fn only_proven_http_methods_survive_dynamic_options_and_comments() {
+    let mut p = Project::default();
+    p.put(
+        "api.ts",
+        r#"
+fetch(/* url */ '/a', /* options */ {method:'POST'});
+fetch('/b', {method});
+fetch('/c', {method:'GET', ...opts});
+fetch('/d', {[key]:'post'});
+request({url:'/e', method:'post', ...opts});
+request({...opts, url:'/f', method:'patch'});
+request({url:'/g', method:'delete', data});
+fetch('/h', {/* explain */ method:'put'});
+fetch('/i', {method:'POST', ['method']:runtime});
+request({url, method:'post'});
+"#,
+    );
+    let result = p.query(&request("routes"), false);
+    assert_eq!(result["status"], "partial");
+    assert_eq!(result["complete"], false);
+    let facts = result["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| json!([v["path"], v["method"], v["confidence"]]))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        json!(facts),
+        json!([
+            ["/a", "POST", "exact"],
+            ["/b", "ANY", "inferred"],
+            ["/c", "ANY", "inferred"],
+            ["/d", "ANY", "inferred"],
+            ["/e", "ANY", "inferred"],
+            ["/f", "PATCH", "inferred"],
+            ["/g", "DELETE", "inferred"],
+            ["/h", "PUT", "exact"],
+            ["/i", "ANY", "inferred"],
+            ["url", "POST", "inferred"]
+        ])
+    );
+}
