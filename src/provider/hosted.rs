@@ -4,6 +4,7 @@ use std::{collections::BTreeMap, hash::BuildHasher, sync::Arc};
 use tree_sitter::{Node, Parser};
 
 mod arguments;
+mod handlers;
 type CallSite = (usize, usize, usize, usize, Vec<usize>);
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct View<'a> {
@@ -263,21 +264,10 @@ impl View<'_> {
                 .filter(|f| f.kind() == "identifier")
             && let Some(args) = n.child_by_field_name("arguments")
         {
-            let commas = args
-                .children(&mut args.walk())
-                .filter(|t| t.kind() == ",")
-                .map(|t| base + t.start_byte())
-                .collect();
             if self.check_literals {
                 self.arguments.observe(n, f, args, body, base);
             }
-            self.calls.push((
-                base + f.start_byte(),
-                base + f.end_byte(),
-                base + args.start_byte(),
-                base + args.end_byte(),
-                commas,
-            ));
+            self.record_call(f, args, base);
         }
         if self.check_literals
             && let Some(issue) = literal_mismatch(n, body, base)
@@ -600,6 +590,17 @@ impl View<'_> {
         }
         for child in n.named_children(&mut n.walk()) {
             self.visit(child, body, base, owner, module, depth + 1)?
+        }
+        if n.kind() == "function_declaration"
+            && parent.is_none()
+            && let Some(index) = owner
+            && n.parent().is_some_and(|p| {
+                p.kind() == "program"
+                    || (p.kind() == "export_statement"
+                        && p.parent().is_some_and(|outer| outer.kind() == "program"))
+            })
+        {
+            self.handler_calls(n, body, base, index)?;
         }
         Ok(())
     }
