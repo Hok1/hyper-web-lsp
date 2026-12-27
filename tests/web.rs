@@ -322,3 +322,45 @@ fn alias_specificity_precedes_candidate_existence() {
         }
     }
 }
+
+#[test]
+fn one_surviving_export_does_not_prove_an_ambiguous_module() {
+    for via in [
+        "import {list} from '@/api'; list()",
+        "import {list} from './barrel'; list()",
+    ] {
+        for barrel in ["export {list} from '@/api'", "export * from '@/api'"] {
+            let mut p = Project::default();
+            p.put(
+                "tsconfig.json",
+                r#"{"compilerOptions":{"paths":{"@/api":["old","live"]}}}"#,
+            );
+            p.put("old.ts", "export const unrelated=1");
+            p.put("live.ts", "export function list(): number {return 1}");
+            p.put("barrel.ts", barrel);
+            p.put("app.ts", via);
+            let at_call = via.rfind("list").unwrap();
+            let response = p.query(&at("definition", "app.ts", at_call), false);
+            assert_eq!(response["status"], "partial", "{response}");
+            assert_eq!(response["complete"], false);
+            assert_eq!(response["items"][0]["confidence"], "inferred");
+            assert_eq!(response["items"][0]["uri"], "file:///fixture/live.ts");
+            for op in ["hover", "references"] {
+                let mut q = at(op, "app.ts", at_call);
+                if op == "references" {
+                    q["includeDeclaration"] = json!(true);
+                }
+                let page = p.query(&q, false);
+                assert_eq!(page["status"], "partial");
+                assert_eq!(page["items"], json!([]));
+            }
+            p.put(
+                "tsconfig.json",
+                r#"{"compilerOptions":{"paths":{"@/api":["live"]}}}"#,
+            );
+            let ok = p.query(&at("definition", "app.ts", at_call), false);
+            assert_eq!(ok["items"][0]["confidence"], "exact");
+            assert_eq!(ok["complete"], true);
+        }
+    }
+}
