@@ -5,6 +5,23 @@ use tree_sitter::{Node, Parser};
 
 mod arguments;
 mod handlers;
+// Persistent identity only, never a trust or integrity check. Frame the four
+// UTF-8 fields explicitly so Rust's Hash encoding and DefaultHasher version
+// cannot change stored keys. FNV-1a 128 with a little-endian u64 byte count.
+fn compact_key(fields: [&str; 4]) -> String {
+    let mut hash = 0x6c62_272e_07bb_0142_62b8_2175_6295_c58d_u128;
+    for field in fields {
+        for byte in (field.len() as u64)
+            .to_le_bytes()
+            .into_iter()
+            .chain(field.bytes())
+        {
+            hash = (hash ^ u128::from(byte)).wrapping_mul(0x0100_0000_0000_0000_0000_013b);
+        }
+    }
+    format!("web-long:{hash:032x}")
+}
+
 struct VisitFrame {
     owner: Option<usize>,
     loop_start: usize,
@@ -466,10 +483,7 @@ impl View<'_> {
             // The full signature remains in the declaration. Count compact keys
             // too, so equal fingerprints cannot merge two rows in this document.
             let key = if scope.len() + kind.len() + name.len() + sig.len() + 3 > 4096 {
-                use std::hash::{DefaultHasher, Hash, Hasher};
-                let mut hash = DefaultHasher::new();
-                (scope, kind, name, sig).hash(&mut hash);
-                format!("web-long:{:016x}", hash.finish())
+                compact_key([scope, kind, name, sig])
             } else {
                 format!("{scope}/{kind}:{name}:{sig}")
             };
