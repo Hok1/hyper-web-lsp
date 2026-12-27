@@ -2260,7 +2260,11 @@ fn ruoyi_unbound_call_and_typed_import_have_source_aligned_edits() {
         );
         let h = p.attach("W", serde_json::json!({}), 4_000_000).unwrap();
         let e = Editor::new(&h, "S", &|| 1, Some(&p));
-        let pos = position(body, body.rfind(prefix).unwrap() + prefix.len()).unwrap();
+        let pos = position(
+            body,
+            body.rfind(prefix).unwrap() + prefix.split('(').next().unwrap().len(),
+        )
+        .unwrap();
         let page = e.run(
             e.query(
                 "c",
@@ -2333,6 +2337,34 @@ fn ruoyi_unbound_call_and_typed_import_have_source_aligned_edits() {
         };
         assert!(ask("src/app.ts", body, prefix).is_empty(), "{body}");
     }
+    // The export filename is a real interpolated template in the user view.
+    let stamp = "`user_${new Date().getTime()}.xlsx`";
+    for filename in [
+        "`listUs ${new Date().getTime()} listUser.xlsx`",
+        r#"`\${listUser} ${new Date().getTime()} listUs`"#,
+        "`${format({name: '}'})} listUser ${`listUs ${stamp}`}`",
+    ] {
+        let body = src.replace(stamp, filename);
+        assert_ne!(body, src);
+        let hits = ask("src/User.vue", &body, "listUs(proxy.");
+        assert_eq!(hits.len(), 1, "{filename}");
+        assert!(hits[0].contains(filename));
+    }
+    for text in [
+        "const info=`listUs(1) ${other}`",
+        "const info=`${other} listUs(1)`",
+        "const info=`${listUser}`;\nlistUs(1)",
+        "const info=`${`${listUser}`}`;\nlistUs(1)",
+        "const info=`${({x:1}).x + listUser}`;\nlistUs(1)",
+        "const info=`${'listUs(1)'}`",
+    ] {
+        assert!(ask("src/app.ts", text, "listUs").is_empty(), "{text}");
+    }
+    let call = "const info=`😀 listUser ${listUs(1)}`";
+    assert_eq!(
+        ask("src/app.ts", call, "listUs"),
+        ["import { listUser } from '@/api/system/user';\nconst info=`😀 listUser ${listUser(1)}`"]
+    );
     let hits = ask("src/User.vue", &src, "listUs");
     assert_eq!(hits.len(), 1);
     assert!(hits[0].contains("import { listUser } from '@/api/system/user';"));
