@@ -96,9 +96,24 @@ fn literal(n: Node, s: &str) -> Option<String> {
 }
 // Script-local evidence only. Keep call nodes until the declaration walk has
 // also seen later lexical declarations and hoisted var bindings.
+#[derive(Clone, Copy)]
+struct Client {
+    name: &'static str,
+    proven: bool,
+}
+fn conventional(name: &str, proven: bool) -> Option<Client> {
+    let name = match name {
+        "fetch" => "fetch",
+        "request" => "request",
+        "axios" => "axios",
+        _ => return None,
+    };
+    Some(Client { name, proven })
+}
+
 #[derive(Default)]
 pub(super) struct Clients<'s, 'tree> {
-    imports: BTreeMap<&'s str, Option<&'static str>>,
+    imports: BTreeMap<&'s str, Option<Client>>,
     blocked: BTreeMap<&'s str, Vec<std::ops::Range<usize>>>,
     pending: Vec<Node<'tree>>,
 }
@@ -143,8 +158,7 @@ impl<'s, 'tree> Clients<'s, 'tree> {
                         };
                         (
                             part.child_by_field_name("alias").unwrap_or(name),
-                            &s[name.byte_range()] == "default"
-                                && !part.children(&mut part.walk()).any(|n| n.kind() == "type"),
+                            &s[name.byte_range()] == "default",
                         )
                     }
                     "namespace_import" => {
@@ -156,7 +170,15 @@ impl<'s, 'tree> Clients<'s, 'tree> {
                     _ => continue,
                 };
                 let local = &s[id.byte_range()];
-                let binding = client.filter(|_| default && !type_only);
+                let binding =
+                    if type_only || part.children(&mut part.walk()).any(|n| n.kind() == "type") {
+                        None
+                    } else if let Some(name) = client.filter(|_| default) {
+                        Some(Client { name, proven: true })
+                    } else {
+                        // Preserve conventional calls to opaque wrappers as candidates.
+                        conventional(local, false)
+                    };
                 clients
                     .imports
                     .entry(local)
@@ -167,13 +189,11 @@ impl<'s, 'tree> Clients<'s, 'tree> {
         Some(clients)
     }
 
-    fn client(&self, name: &str) -> Option<&'static str> {
-        self.imports.get(name).copied().unwrap_or(match name {
-            "fetch" => Some("fetch"),
-            "request" => Some("request"),
-            "axios" => Some("axios"),
-            _ => None,
-        })
+    fn client(&self, name: &str) -> Option<Client> {
+        self.imports
+            .get(name)
+            .copied()
+            .unwrap_or_else(|| conventional(name, true))
     }
 
     pub(super) fn observe(&mut self, n: Node<'tree>, s: &'s str) {
@@ -297,7 +317,15 @@ impl<'s, 'tree> Clients<'s, 'tree> {
         }
     }
 }
-fn call(f: &mut File, n: Node, s: &str, base: usize, fun: &str, verb: Option<&str>) -> Option<()> {
+fn call(
+    f: &mut File,
+    n: Node,
+    s: &str,
+    base: usize,
+    client: Client,
+    verb: Option<&str>,
+) -> Option<()> {
+    let fun = client.name;
     let args = n.child_by_field_name("arguments")?;
     let mut walk = args.walk();
     let mut values = args
@@ -313,7 +341,7 @@ fn call(f: &mut File, n: Node, s: &str, base: usize, fun: &str, verb: Option<&st
         ) => value.to_ascii_uppercase(),
         _ => return None,
     };
-    let mut certain = true;
+    let mut certain = client.proven;
     let options = if arg.kind() == "object" {
         Some(arg)
     } else if fun == "fetch" {
