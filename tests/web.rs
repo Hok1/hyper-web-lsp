@@ -611,3 +611,50 @@ fn reference_pages_exclude_declaration_and_respect_shadowing() {
     assert_eq!(hits, [18, 6, 8, 23, 26]);
     assert!(q["cursor"].is_null());
 }
+
+#[test]
+fn axios_alias_verbs_distinguish_config_from_request_body() {
+    let mut p = Project::default();
+    p.put(
+        "api.ts",
+        r#"import {default as client} from 'axios';
+client.get('/users', /* endpoint */ {baseURL: host});
+client.delete('/remove', options);
+client.head('/header', { ...settings });
+client.options('/preflight', { [key]: value });
+client.post('/save', {baseURL: bodyField});
+client.put('/write', data, {baseURL});
+client.patch('/patch', /* body */ data, /* config */ {params: query});
+function local(client: any) { client.get('/shadow', options) }"#,
+    );
+    let mut q = request("routes");
+    q["query"] = json!("/users");
+    let page = p.query(&q, false);
+    assert_eq!(page["status"], "partial");
+    assert_eq!(page["complete"], false);
+    assert!(page["reason"].as_str().is_some_and(|s| !s.is_empty()));
+    q["query"] = json!("/");
+    let all = p.query(&q, false);
+    let rows = all["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| json!([item["method"], item["path"], item["confidence"]]))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        json!(rows),
+        json!([
+            ["GET", "/users", "inferred"],
+            ["DELETE", "/remove", "inferred"],
+            ["HEAD", "/header", "inferred"],
+            ["OPTIONS", "/preflight", "inferred"],
+            ["POST", "/save", "exact"],
+            ["PUT", "/write", "inferred"],
+            ["PATCH", "/patch", "exact"]
+        ])
+    );
+    q["query"] = json!("/save");
+    let body = p.query(&q, false);
+    assert_eq!(body["complete"], true);
+    assert_eq!(body["items"].as_array().unwrap().len(), 1);
+}
