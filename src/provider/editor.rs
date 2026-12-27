@@ -221,6 +221,7 @@ impl EditorProvider for WebProvider {
                 });
             }
         }
+        let mut imported_call = None;
         let mut render = |view: hosted::View| -> Outcome<()> {
             match &q.action {
                 Action::Completion { position: p, .. } => {
@@ -238,6 +239,11 @@ impl EditorProvider for WebProvider {
                             .any(|&(start, end)| start < at && at <= end)
                         && !text[..a].trim_end().ends_with('.')
                     {
+                        // Only an existing, lexically proven callee can reuse the
+                        // imported binding. A partial spelling alone is not proof.
+                        if a < at && view.imported_call_at(&text[a..b], a, b) {
+                            imported_call = Some((a, b, range));
+                        }
                         for row in &view.rows {
                             if c.cancelled() {
                                 return Err(Status::Cancelled);
@@ -424,6 +430,47 @@ impl EditorProvider for WebProvider {
             };
             render(view)?;
         }
+        // Release the local projection before opening the same dependency
+        // window as hover. Append through the existing signed page cursor.
+        if let Some((a, b, range)) = imported_call {
+            let name = &text[a..b];
+            let generation = || q.generation;
+            let hosted =
+                hyper_lsp_core::hosted::Hosted::new(h, &q.session_id, &generation, Some(self));
+            let ticket = hosted.query(&q.request_id, doc.clone(), None, 1);
+            if ticket.scope().revision != q.revision {
+                return Err(Status::Stale);
+            }
+            self.window(
+                h,
+                &ticket,
+                c,
+                hosted::Search::Call { at: a, hover: true },
+                |view, others, project, available| {
+                    if view.imported_call_at(name, a, b)
+                        && let Some((_, row)) =
+                            hosted::callable(name, doc, &view, others, project, available)
+                        && row.signature.is_some()
+                    {
+                        emit(Entry::Completion {
+                            id: row.symbol_id.clone(),
+                            label: name.into(),
+                            qualified_name: row.name.clone(),
+                            kind: row.kind.clone(),
+                            type_name: row.return_type.clone(),
+                            sort_key: name.into(),
+                            replace: Edit {
+                                range,
+                                expected: name.into(),
+                                insert: name.into(),
+                            },
+                            imports: vec![],
+                        });
+                    }
+                    (Vec::<()>::new(), None)
+                },
+            )?;
+        }
         if c.cancelled() {
             return Err(Status::Cancelled);
         }
@@ -436,6 +483,8 @@ impl EditorProvider for WebProvider {
             partial_reason: Some(
                 if matches!(q.action, Action::Diagnostics(_)) {
                     "Partial script checks and proven direct literal calls"
+                } else if imported_call.is_some() {
+                    "Local declarations and proven imported calls only"
                 } else {
                     "Local script declarations only"
                 }

@@ -381,6 +381,22 @@ function loop() { load(8); for (var load of rows) {} }
         };
         let check = |needle: &str, decl: &str| {
             let start = text.find(needle).unwrap();
+            let name = needle.split_once('(').unwrap().0;
+            let completion = ask(Action::Completion {
+                position: position(text, start + 3).unwrap(),
+                trigger: None,
+            });
+            assert_eq!(completion.status, Status::Partial);
+            let matches = completion
+                .items
+                .iter()
+                .filter(|item| {
+                    matches!(item, Entry::Completion {label, replace, imports, ..}
+                    if label == name && replace.expected == name
+                        && replace.insert == name && imports.is_empty())
+                })
+                .count();
+            assert_eq!(matches, usize::from(!decl.is_empty()), "{needle}");
             let hover = ask(Action::Hover(position(text, start + 1).unwrap()));
             let help = ask(Action::SignatureHelp(
                 position(text, start + needle.find('(').unwrap() + 1).unwrap(),
@@ -2012,7 +2028,11 @@ fn vue_runtime_calls_distinguish_type_modifiers_from_exported_names() {
             position: pos(";\r\n</script>"),
             trigger: None,
         });
-        for page in [&hover, &help, &diagnostics, &completion] {
+        let imported = ask(Action::Completion {
+            position: pos("ad('bad'"),
+            trigger: None,
+        });
+        for page in [&hover, &help, &diagnostics, &completion, &imported] {
             assert_eq!(page.status, Status::Partial);
             assert_eq!(
                 page.items.len(),
@@ -2022,6 +2042,9 @@ fn vue_runtime_calls_distinguish_type_modifiers_from_exported_names() {
             );
         }
         if allowed {
+            assert!(
+                matches!(&imported.items[0],Entry::Completion{label,replace,..} if label=="load" && replace.range.start.character==7 && replace.expected=="load")
+            );
             assert!(
                 matches!(&completion.items[0],Entry::Completion{label,replace,..} if label=="name" && replace.expected=="na")
             );

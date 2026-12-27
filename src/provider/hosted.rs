@@ -1655,6 +1655,14 @@ pub(super) enum Search {
     Call { at: usize, hover: bool },
 }
 impl View<'_> {
+    pub(super) fn imported_call_at(&self, name: &str, start: usize, end: usize) -> bool {
+        !self.gap
+            && self.imports.imports.contains_key(name)
+            && !self.imports.type_imports.contains(name)
+            && self
+                .call_at(start, true)
+                .is_some_and(|(a, b, ..)| (*a, *b) == (start, end))
+    }
     pub(super) fn call_at(&self, at: usize, hover: bool) -> Option<&CallSite> {
         self.calls.iter().rev().find(|(a, b, l, r, _)| {
             if hover {
