@@ -46,3 +46,13 @@ jobs:
           path: |
             index.json
             routes.json
+      - name: Record Windows probe identity
+        shell: pwsh
+        run: |
+          Get-FileHash target/debug/examples/routes_probe.exe -Algorithm SHA256 | Format-List
+      - uses: actions/upload-artifact@v4
+        with:
+          name: g2-windows-probe
+          path: target/debug/examples/routes_probe.exe
+          if-no-files-found: error
+          retention-days: 1

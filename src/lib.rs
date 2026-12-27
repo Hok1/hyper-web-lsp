@@ -3,6 +3,7 @@ mod config;
 mod http;
 #[cfg(all(windows, feature = "persistent"))]
 pub mod storage;
+mod vite;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use tree_sitter::{Node, Parser};
@@ -10,6 +11,8 @@ use url::Url;
 
 #[derive(serde::Serialize, serde::Deserialize, Default, Clone)]
 struct File {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    vite_alias: Option<String>,
     scopes: BTreeMap<usize, std::ops::Range<usize>>,
     router: Vec<(std::ops::Range<usize>, String)>,
     incomplete: bool,
@@ -288,6 +291,11 @@ impl Project {
         }
         if path == "tsconfig.json" {
             self.config = config::tsconfig(s);
+            // Null is reserved for an absent file. An invalid explicit
+            // configuration must not silently enable another resolver.
+            if self.config.is_null() {
+                self.config = json!({});
+            }
             return;
         }
         let mut f = File::default();
@@ -300,6 +308,9 @@ impl Project {
         parser.set_language(&lang.into()).unwrap();
         let mut parse = |base: usize, body: &str| {
             if let Some(tree) = parser.parse(body, None) {
+                if path == "vite.config.js" {
+                    f.vite_alias = vite::alias(tree.root_node(), body);
+                }
                 f.incomplete |= tree.root_node().has_error();
                 scan(&mut f, tree.root_node(), body, base, 0)
             }
@@ -380,6 +391,40 @@ impl Project {
                     }
                 }
             }
+        }
+        if self.config.is_null()
+            && let Some(tail) = spec.strip_prefix("@/")
+            && let Some(dir) = self
+                .files
+                .get("vite.config.js")
+                .and_then(|f| f.vite_alias.as_ref())
+        {
+            if tail.contains(['\\', ':', '?', '#', '%'])
+                || tail.split('/').any(|part| matches!(part, "" | "." | ".."))
+            {
+                return vec![];
+            }
+            let candidates: Vec<_> = [
+                "",
+                ".ts",
+                ".tsx",
+                ".js",
+                ".jsx",
+                ".vue",
+                ".d.ts",
+                "/index.ts",
+                "/index.js",
+                "/index.vue",
+            ]
+            .into_iter()
+            .map(|suffix| format!("{dir}/{tail}{suffix}"))
+            .filter(|p| self.files.contains_key(p) || available.is_some_and(|a| a.contains(p)))
+            .collect();
+            return if candidates.len() == 1 {
+                candidates
+            } else {
+                vec![]
+            };
         }
         if paths.is_empty() && !spec.starts_with('.') {
             let mut package_found = false;
