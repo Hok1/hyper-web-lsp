@@ -493,9 +493,11 @@ impl EditorProvider for WebProvider {
                     start: site.start,
                     end: site.end,
                 },
-                |_, others, project, available| {
+                |view, others, project, available| {
                     if let Some(from) = project.relative(uri) {
-                        site.suggestions(text, &from, others, project, available, c, &mut emit);
+                        site.suggestions(
+                            &view, text, &from, others, project, available, c, &mut emit,
+                        );
                     }
                     (Vec::<()>::new(), None)
                 },
