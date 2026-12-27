@@ -917,8 +917,8 @@ impl WebProvider {
                 .keys()
                 .cloned()
                 .collect::<std::collections::VecDeque<_>>();
-            let mut queue = std::collections::VecDeque::from(["tsconfig.json".to_owned()]);
-            if let Some(owner) = project.vite_owner(
+            let mut queue = std::collections::VecDeque::new();
+            if let Some(owner) = project.alias_owner(
                 &project.relative(uri).ok_or(Status::Error)?,
                 Some(&available),
             ) {
@@ -1015,7 +1015,10 @@ impl WebProvider {
                 let Ok(data) = h.read(&s.session_id, &other) else {
                     if manifest
                         || is_package(&key)
-                        || key.rsplit('/').next() == Some("vite.config.js")
+                        || matches!(
+                            key.rsplit('/').next(),
+                            Some("vite.config.js" | "tsconfig.json")
+                        )
                     {
                         return Err(Status::Stale);
                     }
@@ -1032,8 +1035,8 @@ impl WebProvider {
                 }
                 // A re-export or reverse importer may belong to another project.
                 // Resolve its config once, before following its own alias edges.
-                if data.text.contains("@/")
-                    && let Some(owner) = project.vite_owner(&key, Some(&available))
+                if (data.text.contains("import") || data.text.contains("export"))
+                    && let Some(owner) = project.alias_owner(&key, Some(&available))
                     && owner != key
                     && pending.contains_key(&owner)
                 {
@@ -1050,7 +1053,7 @@ impl WebProvider {
                 let additional = super::source_lease(h, data.text.len(), &mut budget)?;
                 if auto && key == AUTO {
                     view.auto_vue = auto_imports(&data.text).unwrap_or_default();
-                } else if key == "tsconfig.json" || is_package(&key) {
+                } else if key.rsplit('/').next() == Some("tsconfig.json") || is_package(&key) {
                     project.put(&key, &data.text)
                 } else {
                     let retained = live.len();
@@ -1803,8 +1806,10 @@ fn vue_ref_type<'a, 'b>(
         return None;
     };
     // A paths override may point at unrelated helpers even inside a package.
-    if project.config["compilerOptions"]["paths"]
-        .as_object()
+    if project
+        .alias_owner(&project.relative(&doc.uri)?, Some(available))
+        .and_then(|key| project.configs.get(&key))
+        .and_then(|config| config["compilerOptions"]["paths"].as_object())
         .is_some_and(|paths| {
             paths.keys().any(|key| {
                 key == "vue"

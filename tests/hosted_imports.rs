@@ -533,7 +533,7 @@ fn nested_paths_bind_both_relation_directions_without_inheriting_a_root_decoy() 
         ("{", 0),
         ("{}", 0),
         (
-            r#"{"compilerOptions":{"paths":{"@/*":["../../src/*"]}}}"#,
+            r#"{"compilerOptions":{"paths":{"@/*":["../../../src/*"]}}}"#,
             0,
         ),
     ] {
