@@ -9,7 +9,7 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
-pub(super) const FACT_VERSION: u32 = 27;
+pub(super) const FACT_VERSION: u32 = 28;
 
 pub struct WebAnalysis {
     spec: Analysis,

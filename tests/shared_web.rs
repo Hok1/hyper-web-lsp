@@ -1689,3 +1689,78 @@ fn nested_script_tail_survives_paging_edits_and_editor_projection() {
     assert!(fixed.complete);
     assert_eq!(web.parses(), 2);
 }
+
+#[cfg(all(windows, feature = "persistent"))]
+#[test]
+fn compact_ids_ignore_legacy_v27_and_reopen_with_stable_disambiguation() {
+    let dir = std::env::temp_dir().join(format!(
+        "web-id-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir(&dir).unwrap();
+    let open = || {
+        Runtime::open_cached(
+            "W",
+            ROOT,
+            Arc::new(Budget::new(12_000_000)),
+            &dir,
+            4_000_000,
+        )
+        .unwrap()
+    };
+    let signature = format!("read(value:{}):void", "T".repeat(4096));
+    let text = format!("export function {signature};\nexport function {signature};");
+    let c = Cancellation::default();
+    {
+        let rt = open();
+        let legacy = shared::Analysis {
+            provider: "web".into(),
+            version: 27,
+            config: json!(["W", ROOT, "ts-tsx-vue"]).to_string(),
+        };
+        rt.install(legacy.clone(), 2_000_000, |_, _, _| {
+            Ok(b"legacy toolchain facts".to_vec())
+        })
+        .unwrap();
+        rt.apply(&[saved(&text)]).unwrap();
+        let session = rt.session("A").unwrap();
+        session
+            .facts(&session.view(&legacy, URI).unwrap(), &c)
+            .unwrap();
+        assert_eq!(rt.cache_stats().unwrap().writes, 1);
+    }
+    for round in 0..2 {
+        let rt = open();
+        let web = WebAnalysis::install(&rt, ROOT, 2_000_000).unwrap();
+        rt.apply(&[saved(&text)]).unwrap();
+        let (p, h) = connect(&rt, &web, "A");
+        let view = Hosted::new(&h, "A", &|| 1, Some(&p));
+        let page = view.structure(
+            &view.query(
+                "ids",
+                Document {
+                    uri: URI.into(),
+                    version: 1,
+                },
+                None,
+                10,
+            ),
+            &c,
+        );
+        assert_eq!(rt.cache_stats().unwrap().hits, [0, 1][round]);
+        assert_eq!(web.parses(), [1, 0][round]);
+        assert_eq!(page.items.len(), 2);
+        for (i, row) in page.items.iter().enumerate() {
+            assert_eq!(row.signature.as_deref(), Some(signature.as_str()));
+            assert_eq!(
+                row.symbol_id,
+                format!("web-long:fd27f5e1d32816766c5a6b87ed04c458#{}", i + 1)
+            );
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
