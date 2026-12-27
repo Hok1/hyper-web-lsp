@@ -731,6 +731,97 @@ fn argument_diagnostics_require_one_live_import_and_plain_signature() {
 }
 
 #[test]
+fn handler_signature_and_argument_checks_follow_the_same_live_import() {
+    let root = "file:///fixture/";
+    let uri = "file:///fixture/User.vue";
+    let text = concat!(
+        "<script setup lang='ts'>\r\n",
+        "import {fetch as load} from './api'\r\n",
+        "function update() { /*😀*/ return load('bad').then(render) }\r\n",
+        "async function remove() { await load(false) }\r\n",
+        "function good() { load(3) }\r\n",
+        "function local(load:any) { load('shadow') }\r\n",
+        "function after() { load('late'); var load = other }\r\n",
+        "function loop() { load('loop'); for(var load of rows){} }\r\n",
+        "function nested() { items.map(load=>load('nested')) }\r\n",
+        "function dynamic() { load(value) }\r\n",
+        "function ignored() {\r\n// @ts-ignore\r\nload('quiet') }\r\n",
+        "</script>"
+    );
+    let rt = shared::Runtime::new("W", root, Arc::new(Budget::new(12_000_000))).unwrap();
+    let web = hyper_web_lsp::WebAnalysis::install(&rt, root, 1_000_000).unwrap();
+    let p = web.provider(rt.session("S").unwrap()).unwrap();
+    let h = p.attach("W", serde_json::json!({}), 1_000_000).unwrap();
+    let g = || h.revision();
+    let e = Editor::new(&h, "S", &g, Some(&p));
+    let save = |name: &str, text: &str| Change::Saved {
+        uri: format!("{root}{name}"),
+        text: text.into(),
+    };
+    rt.apply(&[
+        save("User.vue", text),
+        save("api.ts", "export {getUser as fetch} from './users'"),
+        save(
+            "users.ts",
+            "export function getUser(id:number):Promise<User> {return request(id)}",
+        ),
+    ])
+    .unwrap();
+    let ticket = |action| {
+        e.query(
+            "same",
+            Some(Document {
+                uri: uri.into(),
+                version: h.read("S", uri).unwrap().version,
+            }),
+            action,
+            10,
+        )
+    };
+    let c = Cancellation::default();
+    let ask = |action| e.run(ticket(action), &c);
+    let diagnostics = || ask(Action::Diagnostics(Scope::File));
+    let at = |needle: &str| position(text, text.find(needle).unwrap()).unwrap();
+    let hover = || ask(Action::Hover(at("load('bad'")));
+    let help = || ask(Action::SignatureHelp(at("'bad'")));
+    assert!(
+        matches!(&hover().items[..],[Entry::Hover{signature,source,..}] if signature.contains("id:number")&&source.document.uri.ends_with("/users.ts"))
+    );
+    assert!(
+        matches!(&help().items[..],[Entry::SignatureHelp{signatures,..}] if signatures[0].contains("id:number"))
+    );
+    let page = diagnostics();
+    assert_eq!(page.status, Status::Partial);
+    assert_eq!(page.items.len(), 2, "{:?}", page.items);
+    for (entry, literal) in page.items.iter().zip(["'bad'", "false"]) {
+        assert!(
+            matches!(entry,Entry::Diagnostic{location,rule,..} if rule=="web.incompatible-argument" && location.range.start==at(literal))
+        );
+    }
+    let old = ticket(Action::Diagnostics(Scope::File));
+    let parses = web.parses();
+    rt.apply(&[save(
+        "users.ts",
+        "export function getUser(id:string):Promise<User> {return request(id)}",
+    )])
+    .unwrap();
+    assert_eq!(e.run(old, &c).status, Status::Stale);
+    assert!(
+        matches!(&hover().items[..],[Entry::Hover{signature,..}] if signature.contains("id:string"))
+    );
+    assert!(
+        matches!(&help().items[..],[Entry::SignatureHelp{signatures,..}] if signatures[0].contains("id:string"))
+    );
+    assert!(
+        matches!(&diagnostics().items[..],[Entry::Diagnostic{location:first,..},Entry::Diagnostic{location:second,..}] if first.range.start==at("false") && second.range.start==at("3)"))
+    );
+    assert_eq!(web.parses(), parses + 1);
+    rt.apply(&[save("api.ts", "export {getUser as fetch} from './missing'")])
+        .unwrap();
+    assert!(hover().items.is_empty() && help().items.is_empty() && diagnostics().items.is_empty());
+}
+
+#[test]
 fn project_diagnostics_page_and_repair() {
     let root = "file:///fixture/";
     let files = ["a.ts", "b.js", "c.vue"]

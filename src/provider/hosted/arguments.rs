@@ -1,5 +1,5 @@
-//! Evidence for direct, module-level calls. Never infer a binding inside
-//! a function, block, callback or template from its spelling.
+//! Literal evidence for direct module calls and scope-checked handlers.
+//! The caller must establish lexical scope before collecting arguments.
 use super::*;
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -39,11 +39,9 @@ impl Calls {
             }
         }
     }
-    pub(super) fn observe(&mut self, n: Node, f: Node, args: Node, body: &str, base: usize) {
-        if !n.parent().is_some_and(|stmt| {
-            stmt.kind() == "expression_statement"
-                && stmt.parent().is_some_and(|p| p.kind() == "program")
-        }) || n.child_by_field_name("type_arguments").is_some()
+    pub(super) fn observe(&mut self, f: Node, args: Node, body: &str, base: usize) {
+        let Some(n) = f.parent() else { return };
+        if n.child_by_field_name("type_arguments").is_some()
             || args.named_child_count() == 0
             || suppressed(body, n.start_byte())
         {

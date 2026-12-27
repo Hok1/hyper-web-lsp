@@ -97,6 +97,10 @@ impl View<'_> {
                 && self.imports.imports.contains_key(name)
                 && !shadowed.contains(name)
             {
+                // Share the same lexical proof as hover and signature help.
+                if self.check_literals {
+                    self.arguments.observe(f, args, body, base);
+                }
                 self.record_call(f, args, base);
             }
         }
