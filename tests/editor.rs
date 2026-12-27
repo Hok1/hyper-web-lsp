@@ -1103,6 +1103,16 @@ fn project_format_preserves_multiline_literals_and_uses_nearest_data_config() {
         assert_eq!(apply_edits(trailing, edits).unwrap(), want);
         assert!(format(want, config).items.is_empty());
     }
+    // The program and a standalone top-level block both see the CRLF.
+    let block = "init();\r\n  {\r\nconsume();\r\n}";
+    let tabs = r#"{"useTabs":true,"endOfLine":"lf"}"#;
+    let page = format(block, tabs);
+    let [Entry::Format { edits, .. }] = &page.items[..] else {
+        panic!("missing bare block edits: {:?}", page.status)
+    };
+    let fixed = apply_edits(block, edits).unwrap();
+    assert_eq!(fixed, "init();\n{\n\tconsume();\n}");
+    assert!(format(&fixed, tabs).items.is_empty());
     let tight = "import {one, two} from 'pkg';";
     let boundary = r#"{"bracketSpacing":true,"printWidth":29,"endOfLine":"lf"}"#;
     let page = format(tight, boundary);
