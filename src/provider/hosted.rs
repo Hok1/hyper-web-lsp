@@ -4,6 +4,7 @@ use std::{collections::BTreeMap, hash::BuildHasher, sync::Arc};
 use tree_sitter::{Node, Parser};
 
 mod arguments;
+mod handlers;
 type CallSite = (usize, usize, usize, usize, Vec<usize>);
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct View<'a> {
@@ -34,6 +35,8 @@ pub(super) struct View<'a> {
     pub(super) syntax: Vec<(usize, usize)>,
     pub(super) redundant: Vec<usize>,
     pub(super) mismatches: Vec<(usize, usize, Mismatch, String)>,
+    #[serde(skip)]
+    loop_bindings: Vec<std::ops::Range<usize>>,
     #[serde(skip)]
     check_literals: bool,
     #[serde(skip)]
@@ -263,21 +266,10 @@ impl View<'_> {
                 .filter(|f| f.kind() == "identifier")
             && let Some(args) = n.child_by_field_name("arguments")
         {
-            let commas = args
-                .children(&mut args.walk())
-                .filter(|t| t.kind() == ",")
-                .map(|t| base + t.start_byte())
-                .collect();
             if self.check_literals {
                 self.arguments.observe(n, f, args, body, base);
             }
-            self.calls.push((
-                base + f.start_byte(),
-                base + f.end_byte(),
-                base + args.start_byte(),
-                base + args.end_byte(),
-                commas,
-            ));
+            self.record_call(f, args, base);
         }
         if self.check_literals
             && let Some(issue) = literal_mismatch(n, body, base)
@@ -598,8 +590,30 @@ impl View<'_> {
                 return_type,
             });
         }
+        // for-in/of var bindings have a left field, not a variable_declarator.
+        let loop_start = self.loop_bindings.len();
+        if n.kind() == "for_in_statement"
+            && parent.is_some()
+            && n.child_by_field_name("kind")
+                .is_some_and(|k| k.kind() == "var")
+            && let Some(left) = n.child_by_field_name("left")
+        {
+            self.loop_bindings.push(left.byte_range());
+        }
         for child in n.named_children(&mut n.walk()) {
             self.visit(child, body, base, owner, module, depth + 1)?
+        }
+        if n.kind() == "function_declaration"
+            && parent.is_none()
+            && let Some(index) = owner
+            && n.parent().is_some_and(|p| {
+                p.kind() == "program"
+                    || (p.kind() == "export_statement"
+                        && p.parent().is_some_and(|outer| outer.kind() == "program"))
+            })
+        {
+            self.handler_calls(n, body, base, index, loop_start)?;
+            self.loop_bindings.truncate(loop_start);
         }
         Ok(())
     }
@@ -638,6 +652,7 @@ pub(super) fn parse<'a>(
         syntax: vec![],
         redundant: vec![],
         mismatches: Vec::new(),
+        loop_bindings: Vec::new(),
         check_literals: false,
         script_origin: None,
         format: vec![],

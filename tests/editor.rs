@@ -330,6 +330,101 @@ fn imported_call_uses_one_authorized_origin() {
 }
 
 #[test]
+fn ruoyi_handlers_resolve_imported_call_info_without_shadowing() {
+    let root = "file:///fixture/";
+    let uri = "file:///fixture/src/User.vue";
+    let api = include_str!("fixtures/ruoyi/src/api/system/user.js");
+    let real = include_str!("fixtures/ruoyi/src/views/system/user/index.vue");
+    let shadows = r#"<script setup>
+import { getUser as load } from '@/api/system/user'
+function ok(id) { return load(id).then(x=>x) }
+function param(load){ load(1) }
+function destructure({load}) { load(2) }
+function hoisted() { load(3); var load = other }
+function nestedVar() { load(4); if (ready) {var load=other} }
+function local() { load(5); function load(){} }
+function inner(){ items.map(load => load(6)) }
+function late() { load(7); const {get:load}=other }
+function loop() { load(8); for (var load of rows) {} }
+</script>"#;
+    for text in [real, shadows] {
+        let files = [
+            ("src/User.vue", text),
+            ("src/api/system/user.js", api),
+            (
+                "tsconfig.json",
+                r#"{"compilerOptions":{"paths":{"@/*":["src/*"]}}}"#,
+            ),
+        ]
+        .into_iter()
+        .map(|(k, v)| (format!("{root}{k}"), v.into()))
+        .collect();
+        let p = create_provider(
+            Arc::new(MemoryHost::new(root, 12_000_000, 7, files)),
+            serde_json::json!({"rootUri":root}),
+        );
+        let h = p.attach("W", serde_json::json!({}), 2_000_000).unwrap();
+        let e = Editor::new(&h, "S", &|| 1, Some(&p));
+        let ask = |action| {
+            e.run(
+                e.query(
+                    "handler",
+                    Some(Document {
+                        uri: uri.into(),
+                        version: 1,
+                    }),
+                    action,
+                    10,
+                ),
+                &Cancellation::default(),
+            )
+        };
+        let check = |needle: &str, decl: &str| {
+            let start = text.find(needle).unwrap();
+            let hover = ask(Action::Hover(position(text, start + 1).unwrap()));
+            let help = ask(Action::SignatureHelp(
+                position(text, start + needle.find('(').unwrap() + 1).unwrap(),
+            ));
+            assert_eq!(hover.status, Status::Partial);
+            if decl.is_empty() {
+                assert!(hover.items.is_empty() && help.items.is_empty(), "{needle}");
+                return;
+            }
+            let [
+                Entry::Hover {
+                    source, signature, ..
+                },
+            ] = &hover.items[..]
+            else {
+                panic!("missing {needle} {:?}", hover.items)
+            };
+            assert_eq!(signature, decl);
+            assert_eq!(source.document.uri, format!("{root}src/api/system/user.js"));
+            assert_eq!(
+                source.range.start,
+                position(api, api.find(decl).unwrap()).unwrap()
+            );
+            assert!(matches!(
+                &help.items[..],
+                [Entry::SignatureHelp {
+                    active_parameter: Some(0),
+                    ..
+                }]
+            ));
+        };
+        if text == real {
+            check("listUser(proxy.", "listUser(query)");
+            check("getUser(userId).then", "getUser(userId)");
+        } else {
+            check("load(id).then", "getUser(userId)");
+            for i in 1..=8 {
+                check(&format!("load({i})"), "");
+            }
+        }
+    }
+}
+
+#[test]
 fn argument_diagnostics_require_one_live_import_and_plain_signature() {
     let root = "file:///fixture/";
     let uri = "file:///fixture/User.vue";
