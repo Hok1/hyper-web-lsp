@@ -68,13 +68,20 @@ fn scan(
     base: usize,
     cancel: Option<&hyper_lsp_core::Cancellation>,
 ) {
+    let mut clients = http::Clients::new(root, s, cancel);
     for (n, entering) in named_events(root) {
         if entering {
             if cancel.is_some_and(hyper_lsp_core::Cancellation::cancelled) {
                 return;
             }
+            if let Some(clients) = &mut clients {
+                clients.observe(n, s);
+            }
             scan_node(f, n, s, base);
         }
+    }
+    if let Some(clients) = clients {
+        clients.finish(f, s, base, cancel);
     }
 }
 fn scan_node(f: &mut File, n: Node, s: &str, base: usize) {
@@ -99,9 +106,6 @@ fn scan_node(f: &mut File, n: Node, s: &str, base: usize) {
             if let (Some(span), Some(id)) = (route, component) {
                 f.router.push((base + span.start..base + span.end, id));
             }
-        }
-        "call_expression" => {
-            http::call(f, n, s, base);
         }
         "export_statement"
             if field("source").is_some() && n.child(1).is_some_and(|c| c.kind() == "*") =>
