@@ -364,6 +364,14 @@ impl WebProvider {
                 }
                 load(project, path, uri, s, prepared)
             };
+        if manifest
+            && self.shared.is_some()
+            && r.operation == Operation::Definition
+            && r.cursor.is_none()
+            && let (Some(doc), Some(pos)) = (&r.document, r.position)
+        {
+            direct_definition(&mut project, &mut uris, doc, pos, c, &mut read)?;
+        }
         for uri in uris {
             if c.cancelled() {
                 return Err(Status::Cancelled);
@@ -638,4 +646,84 @@ fn source_lease(
     h.reserve(spill)
         .map(Some)
         .map_err(|_| Status::BudgetExceeded)
+}
+
+// A manifest proves which modules exist, not which one wins. Ask the
+// ordinary resolver, then verify every edge against the complete inventory.
+// A barrel, type lookup, ambiguous result or incomplete trace can always
+// continue through the normal full path without reading a source twice.
+fn direct_definition(
+    project: &mut Project,
+    uris: &mut Vec<String>,
+    doc: &Document,
+    pos: Position,
+    c: &Cancellation,
+    mut read: impl FnMut(&mut Project, &str, &str) -> std::result::Result<(), Status>,
+) -> std::result::Result<(), Status> {
+    let path = project.relative(&doc.uri).ok_or(Status::Error)?;
+    let mut available = std::collections::BTreeSet::new();
+    for uri in &*uris {
+        if c.cancelled() {
+            return Err(Status::Cancelled);
+        }
+        let key = project.relative(uri).ok_or(Status::Error)?;
+        if key.ends_with(".d.ts") {
+            return Ok(());
+        }
+        if matches!(
+            key.rsplit('.').next(),
+            Some("ts" | "tsx" | "js" | "jsx" | "vue")
+        ) && !available.insert(key)
+        {
+            return Ok(());
+        }
+    }
+    if !available.contains(&path) {
+        return Ok(());
+    }
+    let mut rest = Vec::new();
+    for uri in uris.drain(..) {
+        let key = project.relative(&uri).ok_or(Status::Error)?;
+        if uri == doc.uri
+            || matches!(
+                key.rsplit('/').next(),
+                Some("tsconfig.json" | "package.json" | "vite.config.js" | "vite.config.ts")
+            )
+            || key == "pnpm-workspace.yaml"
+        {
+            read(project, &key, &uri)?;
+        } else {
+            rest.push(uri)
+        }
+    }
+    *uris = rest;
+    let cancelled = || c.cancelled();
+    let probe = |project: &Project| {
+        let mut trace = crate::Resolution {
+            inventory: Some(&available),
+            cancelled: Some(&cancelled),
+            ..Default::default()
+        };
+        let hits = project.definition_with_trace(
+            &path,
+            pos.line as usize,
+            pos.character as usize,
+            &mut trace,
+        );
+        (trace.required, !trace.incomplete && hits.len() == 1)
+    };
+    let (missing, done) = probe(project);
+    if done {
+        uris.clear();
+    } else if let Some(key) = missing
+        && let Some(i) = uris
+            .iter()
+            .position(|u| project.relative(u).as_ref() == Some(&key))
+    {
+        read(project, &key, &uris.remove(i))?;
+        if probe(project).1 {
+            uris.clear();
+        }
+    }
+    Ok(())
 }
