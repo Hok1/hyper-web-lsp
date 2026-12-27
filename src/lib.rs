@@ -411,6 +411,21 @@ impl Project {
     }
     fn modules(&self, path: &str, spec: &str, types: bool, trace: &mut Resolution) -> Vec<String> {
         let modules = self.candidates(path, spec, types, None);
+        if let Some(inventory) = trace.inventory {
+            // Type lookup has a separate package exports policy when passed
+            // an inventory. Leave it to the ordinary declaration walk.
+            if types {
+                trace.incomplete = true;
+            } else {
+                let all = self.candidates(path, spec, false, Some(inventory));
+                if all != modules {
+                    trace.incomplete = true;
+                    if all.len() == 1 {
+                        trace.required = all.into_iter().next();
+                    }
+                }
+            }
+        }
         // A surviving symbol cannot establish which module the import bound.
         trace.ambiguous_module |= modules.len() > 1;
         trace.incomplete |= modules.len() != 1;
@@ -769,6 +784,8 @@ pub use provider::{RoutePage, WebAnalysis, WebProvider, create_provider};
 
 #[derive(Default)]
 struct Resolution<'a> {
+    inventory: Option<&'a BTreeSet<String>>,
+    required: Option<String>,
     ambiguous_module: bool,
     cancelled: Option<&'a dyn Fn() -> bool>,
     incomplete: bool,
