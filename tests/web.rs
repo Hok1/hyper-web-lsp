@@ -364,3 +364,43 @@ fn one_surviving_export_does_not_prove_an_ambiguous_module() {
         }
     }
 }
+
+#[test]
+fn deep_definition_and_reverse_references_follow_the_same_export_chain() {
+    let mut p = Project::default();
+    let app = "import {load as get} from './layer0'; get()";
+    p.put("app.ts", app);
+    for i in 0..160 {
+        p.put(
+            &format!("layer{i}.ts"),
+            &format!(
+                "export {symbol} from './layer{}'",
+                i + 1,
+                symbol = if i % 2 == 0 { "{load}" } else { "*" }
+            ),
+        );
+    }
+    p.put("layer160.ts", "export function load() {}");
+    p.put("unrelated.ts", "export function load() {}");
+    let q = at("definition", "app.ts", app.rfind("get").unwrap());
+    let hit = p.query(&q, false);
+    assert_eq!(hit["status"], "ok", "{hit}");
+    assert_eq!(hit["items"][0]["uri"], "file:///fixture/layer160.ts");
+    assert_eq!(hit["items"][0]["confidence"], "exact");
+    let mut refs = at("references", "layer160.ts", 17);
+    refs["includeDeclaration"] = json!(false);
+    let page = p.query(&refs, false);
+    assert!(
+        page["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["uri"] == "file:///fixture/app.ts"
+                && v["range"]["start"]["character"] == app.rfind("get").unwrap())
+    );
+    p.put("layer140.ts", "export * from './layer0'");
+    let cycle = p.query(&q, false);
+    assert_eq!(cycle["status"], "partial");
+    assert_eq!(cycle["items"], json!([]));
+    assert_eq!(p.query(&q, true)["status"], "cancelled");
+}
