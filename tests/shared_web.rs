@@ -1904,3 +1904,72 @@ fn manifest_definition_does_not_materialize_unrelated_modules() {
         );
     }
 }
+
+#[test]
+fn first_references_defer_unrelated_facts_but_follow_renames_and_stars() {
+    const API: &str = "file:///fixture/api.ts";
+    const BARREL: &str = "file:///fixture/barrel.ts";
+    const CALLER: &str = "file:///fixture/caller.ts";
+    const OTHER: &str = "file:///fixture/unrelated.ts";
+    const BODY: &str = "import {listUser} from './api';\nlistUser()";
+    struct Disk(&'static str);
+    impl shared::WorkspaceFiles for Disk {
+        fn visit(&self, _: &Cancellation, f: &mut dyn FnMut(&str) -> Result<()>) -> Result<()> {
+            for path in [URI, API, BARREL, CALLER, OTHER] {
+                f(path)?
+            }
+            Ok(())
+        }
+        fn read(&self, uri: &str) -> Result<Arc<str>> {
+            Ok(match uri {
+                URI => BODY,
+                API => "export function listUser(){}",
+                BARREL => self.0,
+                CALLER if self.0.is_empty() => "import {listUser as load} from './api';\nload()",
+                CALLER if self.0.contains('*') => {
+                    "import {listUser as load} from './barrel';\nload()"
+                }
+                CALLER => "import {users as load} from './barrel';\nload()",
+                OTHER => "export function ignored(){}",
+                _ => return Err(Error::Denied),
+            }
+            .into())
+        }
+    }
+    for barrel in [
+        "",
+        "export * from './api'",
+        "export {listUser as users} from './api'",
+        "import {listUser as fn} from './api';export {fn as users}",
+    ] {
+        let rt = Runtime::new("W", ROOT, Arc::new(Budget::new(16_000_000))).unwrap();
+        let web = WebAnalysis::install(&rt, ROOT, 2_000_000).unwrap();
+        let p = web
+            .provider_with_files(rt.session("A").unwrap(), Arc::new(Disk(barrel)))
+            .unwrap();
+        let h = p.attach("W", json!({}), 1_000_000).unwrap();
+        let mut q:Request=serde_json::from_value(json!({"contract":"H1","workspaceId":"W","revision":h.revision(),"requestId":"r","sessionId":"A","operation":"references","includeDeclaration":false,"document":{"uri":URI,"version":1},"position":{"line":1,"character":1},"limit":1})).unwrap();
+        let c = Cancellation::default();
+        let mut locations = Vec::new();
+        loop {
+            let page = collect(&p, &h, &q, &c);
+            assert_eq!(page.status, Status::Partial, "{barrel}");
+            assert!(!page.complete);
+            if barrel.is_empty() && q.cursor.is_none() {
+                assert_eq!(web.parses(), 3, "only importer, definition and caller");
+            }
+            for i in page.items {
+                locations.push((i.uri, i.range.start.line))
+            }
+            q.cursor = page.next_cursor;
+            if q.cursor.is_none() {
+                break;
+            }
+        }
+        assert!(
+            locations.contains(&(CALLER.to_owned(), 1)),
+            "{barrel}: {locations:?}"
+        );
+        assert!(locations.contains(&(URI.to_owned(), 1)));
+    }
+}
