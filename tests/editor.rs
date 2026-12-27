@@ -2225,3 +2225,89 @@ fn auto_import_proves_the_value_and_returns_reversible_edits() {
     stop.cancel();
     assert_eq!(e.run(query(body), &stop).status, Status::Cancelled);
 }
+
+#[test]
+fn ruoyi_unbound_call_and_typed_import_have_source_aligned_edits() {
+    let root = "file:///fixture/";
+    let src = include_str!("fixtures/ruoyi/src/views/system/user/index.vue")
+        .replace("listUser, resetUserPwd", "resetUserPwd")
+        .replace("listUser(proxy.", "listUs(proxy.");
+    let ask = |path: &str, body: &str, prefix: &str| {
+        let files = [
+            (path, body),
+            (
+                "src/api/system/user.js",
+                include_str!("fixtures/ruoyi/src/api/system/user.js"),
+            ),
+            ("src/models.ts", "export interface UserModel {}"),
+            (
+                "src/bad.ts",
+                "export {listUser as delete} from './api/system/user'",
+            ),
+            ("other/package.json", "{}"),
+            ("other/mock.ts", "export function listUser(){}"),
+            (
+                "tsconfig.json",
+                r#"{"compilerOptions":{"paths":{"@/*":["src/*"]}}}"#,
+            ),
+        ]
+        .into_iter()
+        .map(|(path, body)| (format!("{root}{path}"), Arc::from(body)))
+        .collect();
+        let p = create_provider(
+            Arc::new(MemoryHost::new(root, 16_000_000, 1, files)),
+            serde_json::json!({"rootUri":root}),
+        );
+        let h = p.attach("W", serde_json::json!({}), 4_000_000).unwrap();
+        let e = Editor::new(&h, "S", &|| 1, Some(&p));
+        let pos = position(body, body.rfind(prefix).unwrap() + prefix.len()).unwrap();
+        let page = e.run(
+            e.query(
+                "c",
+                Some(Document {
+                    uri: format!("{root}{path}"),
+                    version: 1,
+                }),
+                Action::Completion {
+                    position: pos,
+                    trigger: None,
+                },
+                20,
+            ),
+            &Cancellation::default(),
+        );
+        assert_eq!(page.status, Status::Partial);
+        page.items
+            .into_iter()
+            .filter_map(|item| {
+                let Entry::Completion {
+                    replace, imports, ..
+                } = item
+                else {
+                    return None;
+                };
+                let edits = std::iter::once(replace).chain(imports).collect::<Vec<_>>();
+                let applied = apply_edits(body, &edits).unwrap();
+                (applied != body && edits.iter().any(|e| e.insert.starts_with("import ")))
+                    .then_some(applied)
+            })
+            .collect::<Vec<_>>()
+    };
+    let hits = ask("src/User.vue", &src, "listUs");
+    assert_eq!(hits.len(), 1);
+    assert!(hits[0].contains("import { listUser } from '@/api/system/user';"));
+    assert!(hits[0].contains("listUser(proxy."));
+    let ts = "let user: UserMo;";
+    assert_eq!(
+        ask("src/app.ts", ts, "UserMo"),
+        ["import type { UserModel } from '@/models';\nlet user: UserModel;"]
+    );
+    for body in [
+        "/* license */\n'use client';\nlistUs(1)",
+        "/// <reference path='x' />\nlistUs(1)",
+        "function f(listUser){\nlistUs(1)\n}",
+    ] {
+        assert!(ask("src/app.ts", body, "listUs").is_empty());
+    }
+    assert!(ask("src/app.ts", "del()", "del").is_empty());
+}

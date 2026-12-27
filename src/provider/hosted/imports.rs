@@ -10,6 +10,37 @@ pub(in crate::provider) struct Site {
     pub insert: usize,
     pub types: bool,
 }
+// Inserting before a directive or a triple-slash reference changes its
+// meaning. Skip arbitrary leading comments only to inspect the first token.
+fn safe_head(mut body: &str) -> bool {
+    loop {
+        body = body.trim_start_matches(|ch: char| ch.is_whitespace() || ch == '\u{feff}');
+        if body.starts_with("///") || body.starts_with('#') || body.starts_with(['\'', '"']) {
+            return false;
+        }
+        if let Some(tail) = body.strip_prefix("//") {
+            let Some((_, rest)) = tail.split_once('\n') else {
+                return false;
+            };
+            body = rest;
+        } else if let Some(tail) = body.strip_prefix("/*") {
+            let Some((_, rest)) = tail.split_once("*/") else {
+                return false;
+            };
+            body = rest;
+        } else {
+            return true;
+        }
+    }
+}
+fn binding(name: &str) -> bool {
+    const RESERVED: &str = "arguments eval await break case catch class const continue debugger default delete do else enum export extends false finally for function if implements import in instanceof interface let new null package private protected public return static super switch this throw true try typeof var void while with yield";
+    !RESERVED.split_whitespace().any(|w| w == name)
+        && name
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '$')
+}
+
 impl View<'_> {
     pub(in crate::provider) fn import_site(
         &self,
@@ -33,7 +64,7 @@ impl View<'_> {
             return None;
         }
         let script = &text[*base..*tail];
-        if script.contains("\\u") || script.trim_start().starts_with(['\'', '"', '#']) {
+        if script.contains("\\u") || !safe_head(script) {
             return None;
         }
         let insert =
@@ -43,9 +74,24 @@ impl View<'_> {
         if insert > start {
             return None;
         }
-        let types = if self
-            .call_at(start, true)
-            .is_some_and(|(a, b, ..)| (*a, *b) == (start, end))
+        // Only a direct statement in a top-level function. Nested object
+        // methods and continuation expressions have different syntax spans.
+        let handler = text[end..*tail].starts_with('(')
+            && self.format.iter().any(
+                |hint| matches!(hint,crate::provider::format::Hint::Indent(_,at,1) if *at==start),
+            )
+            && position(text, start).is_ok_and(|at| {
+                self.rows.iter().any(|row| {
+                    row.parent_id.is_none()
+                        && row.kind == "function"
+                        && row.range.start.line < at.line
+                        && row.range.end.line >= at.line
+                })
+            });
+        let types = if handler
+            || self
+                .call_at(start, true)
+                .is_some_and(|(a, b, ..)| (*a, *b) == (start, end))
         {
             false
         } else {
@@ -184,13 +230,9 @@ impl Site {
                 .iter()
                 .map(|i| &v.rows[*i].name)
                 .chain(v.imports.exports.keys());
-            for name in names.filter(|n| {
-                n.as_str() != "default"
-                    && n.starts_with(prefix)
-                    && n.len() > prefix.len()
-                    && n.chars()
-                        .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '$')
-            }) {
+            for name in
+                names.filter(|n| n.starts_with(prefix) && n.len() > prefix.len() && binding(n))
+            {
                 if c.cancelled() {
                     return;
                 }
@@ -230,15 +272,19 @@ impl Site {
         let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
         let modifier = if self.types { " type" } else { "" };
 
-        for (name, found) in matches {
-            let Some((spec, row)) = found else { continue };
-            // Conservative even for hoisted and destructured bindings.
-            if text
-                .split(|ch: char| !ch.is_alphanumeric() && ch != '_' && ch != '$')
-                .any(|word| word == name)
-            {
-                continue;
+        // Reject even later hoisted or destructured names, without
+        // scanning the whole document again per completion.
+        for word in text.split(|ch: char| !ch.is_alphanumeric() && ch != '_' && ch != '$') {
+            if c.cancelled() {
+                return;
             }
+            matches.remove(word);
+        }
+        for (name, found) in matches {
+            if c.cancelled() {
+                return;
+            }
+            let Some((spec, row)) = found else { continue };
             let statement = format!("import{modifier} {{ {name} }} from '{spec}';{newline}");
             let (insert, imports) = if self.insert == self.start {
                 (format!("{statement}{name}"), vec![])

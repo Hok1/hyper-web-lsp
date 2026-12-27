@@ -1055,7 +1055,7 @@ impl WebProvider {
                     continue;
                 }
                 if import_prefix.is_some()
-                    && !required
+                    && key.rsplit('/').next() != Some("tsconfig.json")
                     && (!matches!(key.rsplit('.').next(), Some("ts" | "tsx" | "js" | "jsx"))
                         || key.ends_with(".d.ts")
                         || !imports::same_project(
