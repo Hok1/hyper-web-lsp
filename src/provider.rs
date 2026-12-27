@@ -366,11 +366,31 @@ impl WebProvider {
             };
         if manifest
             && self.shared.is_some()
-            && r.operation == Operation::Definition
+            && matches!(r.operation, Operation::Definition | Operation::References)
             && r.cursor.is_none()
             && let (Some(doc), Some(pos)) = (&r.document, r.position)
+            && let Some(name) = direct_definition(&mut project, &mut uris, doc, pos, c, &mut read)?
         {
-            direct_definition(&mut project, &mut uris, doc, pos, c, &mut read)?;
+            if r.operation == Operation::Definition {
+                uris.clear();
+            } else if name != "default" {
+                reference_sources(
+                    &mut project,
+                    &mut uris,
+                    &name,
+                    c,
+                    |uri| {
+                        let snap = h
+                            .read(&r.session_id, uri)
+                            .map_err(WebAnalysis::fact_error)?;
+                        if snap.revision != r.revision {
+                            return Err(Status::Stale);
+                        }
+                        Ok(snap.text)
+                    },
+                    &mut read,
+                )?;
+            }
         }
         for uri in uris {
             if c.cancelled() {
@@ -659,7 +679,7 @@ fn direct_definition(
     pos: Position,
     c: &Cancellation,
     mut read: impl FnMut(&mut Project, &str, &str) -> std::result::Result<(), Status>,
-) -> std::result::Result<(), Status> {
+) -> std::result::Result<Option<String>, Status> {
     let path = project.relative(&doc.uri).ok_or(Status::Error)?;
     let mut available = std::collections::BTreeSet::new();
     for uri in &*uris {
@@ -668,18 +688,18 @@ fn direct_definition(
         }
         let key = project.relative(uri).ok_or(Status::Error)?;
         if key.ends_with(".d.ts") {
-            return Ok(());
+            return Ok(None);
         }
         if matches!(
             key.rsplit('.').next(),
             Some("ts" | "tsx" | "js" | "jsx" | "vue")
         ) && !available.insert(key)
         {
-            return Ok(());
+            return Ok(None);
         }
     }
     if !available.contains(&path) {
-        return Ok(());
+        return Ok(None);
     }
     let mut rest = Vec::new();
     for uri in uris.drain(..) {
@@ -710,20 +730,72 @@ fn direct_definition(
             pos.character as usize,
             &mut trace,
         );
-        (trace.required, !trace.incomplete && hits.len() == 1)
+        let name = match hits.as_slice() {
+            [one] if !trace.incomplete => one["name"].as_str().map(str::to_owned),
+            _ => None,
+        };
+        (trace.required, name)
     };
     let (missing, done) = probe(project);
-    if done {
-        uris.clear();
+    if done.is_some() {
+        return Ok(done);
     } else if let Some(key) = missing
         && let Some(i) = uris
             .iter()
             .position(|u| project.relative(u).as_ref() == Some(&key))
     {
         read(project, &key, &uris.remove(i))?;
-        if probe(project).1 {
-            uris.clear();
+        return Ok(probe(project).1);
+    }
+
+    Ok(None)
+}
+
+// A named import (including "as") spells its source name. Changing that
+// spelling across a module boundary requires an export mapping. Star exports
+// can carry it without spelling it, so inspect every possible star as well.
+// Fall back to full resolution if either form can bypass the spelling check.
+fn reference_sources(
+    project: &mut Project,
+    uris: &mut Vec<String>,
+    name: &str,
+    c: &Cancellation,
+    source: impl Fn(&str) -> std::result::Result<Arc<str>, Status>,
+    mut read: impl FnMut(&mut Project, &str, &str) -> std::result::Result<(), Status>,
+) -> std::result::Result<(), Status> {
+    let mut deferred = crate::Project::at(project.root.clone());
+    let absent = Arc::new(crate::File::default());
+    let mut rest = Vec::new();
+    for uri in uris.drain(..) {
+        if c.cancelled() {
+            return Err(Status::Cancelled);
         }
+        let key = project.relative(&uri).ok_or(Status::Error)?;
+        if !matches!(
+            key.rsplit('.').next(),
+            Some("ts" | "tsx" | "js" | "jsx" | "vue")
+        ) {
+            continue;
+        }
+        let text = source(&uri)?;
+        if text.contains(name) || text.contains('*') {
+            drop(text);
+            read(project, &key, &uri)?;
+        } else {
+            deferred.record_input(&key, &text);
+            deferred.files.insert(key, absent.clone());
+            rest.push(uri);
+        }
+    }
+    if project.files.iter().any(|(key, f)| {
+        !f.stars.is_empty() || (!f.exports.is_empty() && project.texts[key].contains(name))
+    }) {
+        *uris = rest;
+    } else {
+        // Keep module precedence, conflicts and the exact full cursor digest.
+        // The empty entries are local to this Partial references page.
+        project.snapshot = project.snapshot.wrapping_add(deferred.snapshot);
+        project.files.append(&mut deferred.files);
     }
     Ok(())
 }

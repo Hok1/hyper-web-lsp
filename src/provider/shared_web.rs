@@ -194,7 +194,7 @@ impl Binding {
         }
         .map_err(Self::fact_error)
     }
-    fn fact_error(err: Error) -> Status {
+    pub(super) fn fact_error(err: Error) -> Status {
         match err {
             Error::BudgetExceeded => Status::BudgetExceeded,
             Error::Cancelled => Status::Cancelled,
