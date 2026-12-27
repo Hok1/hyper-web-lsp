@@ -19,7 +19,7 @@ fn safe_head(mut body: &str) -> bool {
             return false;
         }
         if let Some(tail) = body.strip_prefix("//") {
-            let Some((_, rest)) = tail.split_once('\n') else {
+            let Some((_, rest)) = tail.split_once(['\r', '\n', '\u{2028}', '\u{2029}']) else {
                 return false;
             };
             body = rest;
@@ -65,6 +65,16 @@ impl View<'_> {
         }
         let script = &text[*base..*tail];
         if script.contains("\\u") || !safe_head(script) {
+            return None;
+        }
+        // An occurrence elsewhere may be a parameter, destructuring
+        // binding or another declaration invisible to top-level rows.
+        if script
+            .split(|ch: char| !ch.is_alphanumeric() && ch != '_' && ch != '$')
+            .filter(|word| *word == prefix)
+            .nth(1)
+            .is_some()
+        {
             return None;
         }
         let insert =
@@ -164,6 +174,24 @@ fn specifier(
                     .chars()
                     .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.'))
         })
+    {
+        return None;
+    }
+    if [
+        ".ts",
+        ".tsx",
+        ".js",
+        ".jsx",
+        ".vue",
+        ".d.ts",
+        "/index.ts",
+        "/index.js",
+        "/index.vue",
+    ]
+    .iter()
+    .filter(|ext| available.contains(&format!("{stem}{ext}")))
+    .nth(1)
+    .is_some()
     {
         return None;
     }

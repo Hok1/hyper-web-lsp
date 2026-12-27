@@ -2306,8 +2306,61 @@ fn ruoyi_unbound_call_and_typed_import_have_source_aligned_edits() {
         "/* license */\n'use client';\nlistUs(1)",
         "/// <reference path='x' />\nlistUs(1)",
         "function f(listUser){\nlistUs(1)\n}",
+        "function f(listUs){\nlistUs(1)\n}",
+        "// license\r'use client';\nlistUs(1)",
+        "// license\u{2028}'use client';\nlistUs(1)",
+        "// license\u{2029}'use client';\nlistUs(1)",
     ] {
         assert!(ask("src/app.ts", body, "listUs").is_empty());
     }
     assert!(ask("src/app.ts", "del()", "del").is_empty());
+}
+
+#[test]
+fn auto_import_rejects_incomplete_authorized_inventories() {
+    const APP: &str = "file:///fixture/app.ts";
+    struct Files;
+    impl shared::WorkspaceFiles for Files {
+        fn visit(&self, _: &Cancellation, f: &mut dyn FnMut(&str) -> Result<()>) -> Result<()> {
+            f("file:///fixture/api.ts")?;
+            f(APP)?;
+            f("file:///fixture/z.ts")
+        }
+        fn read(&self, uri: &str) -> Result<Arc<str>> {
+            match uri {
+                APP => Ok("listUs(1)".into()),
+                "file:///fixture/api.ts" => Ok("export function listUsers(){}".into()),
+                _ => Err(Error::Denied),
+            }
+        }
+    }
+    let rt =
+        shared::Runtime::new("W", "file:///fixture/", Arc::new(Budget::new(12_000_000))).unwrap();
+    let web = hyper_web_lsp::WebAnalysis::install(&rt, "file:///fixture/", 1_000_000).unwrap();
+    let p = web
+        .provider_with_files(rt.session("S").unwrap(), Arc::new(Files))
+        .unwrap();
+    let h = p.attach("W", serde_json::json!({}), 2_000_000).unwrap();
+    let g = || h.revision();
+    let e = Editor::new(&h, "S", &g, Some(&p));
+    let page = e.run(
+        e.query(
+            "query",
+            Some(Document {
+                uri: APP.into(),
+                version: 1,
+            }),
+            Action::Completion {
+                position: Position {
+                    line: 0,
+                    character: 6,
+                },
+                trigger: None,
+            },
+            10,
+        ),
+        &Cancellation::default(),
+    );
+    assert_eq!(page.status, Status::Stale);
+    assert!(page.items.is_empty());
 }
