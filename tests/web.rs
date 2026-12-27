@@ -519,3 +519,55 @@ fn corrupted_continuations_never_silently_skip_an_h1_page() {
         assert!(next["nextCursor"].is_string());
     }
 }
+
+#[test]
+fn http_import_aliases_require_direct_unshadowed_clients() {
+    let mut p = Project::default();
+    p.put(
+        "api.ts",
+        r#"
+import client from 'axios'
+import {default as service} from '@/utils/request'
+import type ghost from 'axios'
+import fake from './axios'
+export function list(params:any) {return service({url:'/users', method:'get',params:params})}
+export function download(url:string) {return client({method:'post',url:url})}
+function local(client:any) {return client.get('/parameter')}
+function other(){return service({url:'/local',method:'get'});var service=log}
+client.get('/status')
+ghost.get('/ghost')
+fake.post('/fake')
+"#,
+    );
+    p.put(
+        "more.ts",
+        r#"
+import axios from 'axios';
+function run(axios:any){return axios.post('/shadow')}
+axios.post('/valid');
+function skip(fetch:any){fetch('/not-an-http-call')}
+"#,
+    );
+    let r = p.query(&request("routes"), false);
+    let rows = r["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| json!([v["method"], v["path"], v["confidence"]]))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        json!(rows),
+        json!([
+            ["GET", "/users", "exact"],
+            ["POST", "url", "inferred"],
+            ["GET", "/status", "exact"],
+            ["POST", "/valid", "exact"]
+        ])
+    );
+    assert_eq!(r["status"], "partial");
+    let mut q = request("routes");
+    q["query"] = json!("/");
+    let paths = p.query(&q, false);
+    assert_eq!(paths["items"].as_array().unwrap().len(), 3);
+    assert_eq!(paths["complete"], true);
+}
