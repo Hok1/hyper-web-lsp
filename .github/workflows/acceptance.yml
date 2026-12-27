@@ -1,0 +1,77 @@
+name: Public Web 165 source acceptance
+on:
+  push:
+    branches: [bench/public-165-387]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: a25b080f455e61821d0ed9a8810a65df7cf770d5
+          path: web
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: yangzongzhuan/RuoYi-Vue3
+          ref: 2bdbc4b845194759001237fe0a0472509a057e52
+          path: frontend
+          persist-credentials: false
+      - name: Verify public source list and prepare only Web test drivers
+        id: inputs
+        shell: pwsh
+        run: |
+          if ((git -C web rev-parse HEAD) -ne 'a25b080f455e61821d0ed9a8810a65df7cf770d5' -or (git -C frontend rev-parse HEAD) -ne '2bdbc4b845194759001237fe0a0472509a057e52') { throw 'checkout' }
+          $src=git -C frontend -c core.quotePath=false ls-files -- '*.js' '*.vue' '*.ts' '*.tsx' '*.jsx'
+          if ($src.Count -ne 165 -or @($src -match '\.js$').Count -ne 69 -or @($src -match '\.vue$').Count -ne 96) {throw 'unexpected inventory'}
+          ($src + 'package.json') | Set-Content inputs.txt -Encoding utf8NoBOM
+          Write-Host (git -C frontend rev-parse 'HEAD^{tree}') (Get-FileHash inputs.txt).Hash
+          Copy-Item *.rs web/tests
+          # Same route probe and gates, with only the sample count and input root adjusted.
+          (Get-Content web/examples/routes_probe.rs -Raw).Replace('assert_eq!(count, 4);','assert_eq!(count, 165);') | Set-Content web/examples/full_probe.rs -Encoding utf8NoBOM
+          git -C web diff --exit-code
+          git -C frontend diff --exit-code
+      - name: Build first-party Web tests only
+        working-directory: web
+        run: cargo fetch --locked
+      - name: Lightweight nonresident eviction
+        working-directory: web
+        run: cargo test --locked --offline --test full_g2 bound_memory_pressure -- --exact --nocapture
+      - name: Bound manifest sessions
+        working-directory: web
+        run: cargo test --locked --offline --features persistent --test manifest_triplet -- --nocapture
+      - name: Original frontend navigation and all route pages
+        working-directory: web
+        run: cargo test --locked --offline --features persistent --test full_g2 -- --nocapture
+      - name: Compare six route modes and process working sets
+        if: always() && !cancelled() && steps.inputs.outcome == 'success'
+        working-directory: web
+        shell: pwsh
+        run: |
+          cargo build --locked --offline --features persistent --example full_probe
+          if ($LASTEXITCODE) {throw 'build'}
+          $root='../frontend'
+          $env:WEB_PROBE_CACHE=(New-Item -ItemType Directory "$env:RUNNER_TEMP/g2-165").FullName
+          $baseline=$null
+          foreach ($stage in 'legacy','shared','manifest','cached','switch','manifest-cached','cached-edit'){
+            $mode=if($stage -eq 'switch'){'manifest-cached'}else{$stage}
+            $row=./scripts/routes-probe.ps1 -Root $root -Executable target/debug/examples/full_probe.exe -Groups sample -Modes $mode -Rounds 1 -IncludeFacts | ConvertFrom-Json -AsHashtable
+            if($row.files -ne 165 -or $row.routes -ne 120 -or $row.facts.Count -ne 120 -or $row.reason -ne 'dynamic route or method'){throw 'coverage'}
+            $facts=foreach($item in $row.facts){$item.Remove('revision');ConvertTo-Json -InputObject $item -Depth 8 -Compress}
+            $row['exact']=@($row.facts|Where-Object confidence -eq 'exact').Count
+            $row.Remove('facts')
+            Write-Host "Full165 $stage" (ConvertTo-Json -InputObject $row -Depth 6 -Compress)
+            if ($null -eq $baseline){$baseline=$facts}
+            if (($facts -join '|') -cne ($baseline -join '|') -or $row.exact -ne 80) {throw 'different routes'}
+            if ($row.parses[0] -ne $row.parses[1]) {throw 'hot miss'}
+            if ($stage -eq 'cached' -and ($row.disk.hits -ne 0 -or $row.disk.writes -ne 26)) {throw 'cold'}
+            if ($stage -eq 'switch' -and ($row.disk.writes -ne 1 -or $row.parses[0] -ne 1)) {throw 'unexpected first-use coverage'}
+            if ($stage -in 'manifest-cached','cached-edit' -and ($row.disk.hits -lt 1 -or $row.parses[0] -ne 0)) {throw 'reopen'}
+            if ($stage -in 'shared','cached-edit' -and ($row.parses[2]-$row.parses[1]) -ne 1) {throw 'edit'}
+          }
+          git -C ../frontend diff --exit-code
