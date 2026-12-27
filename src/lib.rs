@@ -397,30 +397,26 @@ impl Project {
                 let Some(config) = self.configs.get(&owner) else {
                     return vec![];
                 };
-                if let Some(map) = config["compilerOptions"]["paths"].as_object() {
-                    for (key, arr) in map {
-                        if let Some(tail) = key
-                            .strip_suffix('*')
-                            .and_then(|k| spec.strip_prefix(k))
-                            .or_else(|| (key == spec).then_some(""))
+                let Ok(mapping) = config::mapping(config, spec) else {
+                    return vec![];
+                };
+                if let Some((targets, capture)) = mapping {
+                    let Some(entries) = targets.as_array().filter(|v| !v.is_empty()) else {
+                        return vec![];
+                    };
+                    let base = config["compilerOptions"]["baseUrl"].as_str().unwrap_or(".");
+                    for entry in entries {
+                        let Some(pattern) = entry.as_str() else {
+                            return vec![];
+                        };
+                        let target = pattern.replace('*', capture);
+                        if [base, target.as_str()]
+                            .iter()
+                            .any(|p| p.starts_with('/') || p.contains(['\\', ':', '?', '#', '%']))
                         {
-                            for v in arr
-                                .as_array()
-                                .into_iter()
-                                .flatten()
-                                .filter_map(Value::as_str)
-                            {
-                                let base =
-                                    config["compilerOptions"]["baseUrl"].as_str().unwrap_or(".");
-                                let target = v.replace('*', tail);
-                                if [base, target.as_str()].iter().any(|p| {
-                                    p.starts_with('/') || p.contains(['\\', ':', '?', '#', '%'])
-                                }) {
-                                    return vec![];
-                                }
-                                paths.push(format!("{dir}{base}/{target}"))
-                            }
+                            return vec![];
                         }
+                        paths.push(format!("{dir}{base}/{target}"))
                     }
                 }
             } else if let Some(tail) = spec.strip_prefix("@/") {

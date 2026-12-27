@@ -1809,15 +1809,7 @@ fn vue_ref_type<'a, 'b>(
     if project
         .alias_owner(&project.relative(&doc.uri)?, Some(available))
         .and_then(|key| project.configs.get(&key))
-        .and_then(|config| config["compilerOptions"]["paths"].as_object())
-        .is_some_and(|paths| {
-            paths.keys().any(|key| {
-                key == "vue"
-                    || key
-                        .strip_suffix('*')
-                        .is_some_and(|prefix| "vue".starts_with(prefix))
-            })
-        })
+        .is_some_and(|config| !matches!(crate::config::mapping(config, "vue"), Ok(None)))
     {
         return None;
     }
