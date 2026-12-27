@@ -207,3 +207,43 @@ fn visible_after_two_thousand_declarations() {
     assert_eq!(page.items[0].name, "last");
     assert_eq!(page.items[0].selection.start, pos(2000, 9));
 }
+
+#[test]
+fn long_method_signature_keeps_overload_identity_and_child_across_pages() {
+    let fields = (0..350)
+        .map(|i| format!("field{i}:string;"))
+        .collect::<String>();
+    let source = format!(
+        "export class Api {{\n load(value:{{{fields}end:number}}):void;\n load(value:{{{fields}end:string}}):void;\n load(value:{{{fields}end:unknown}}):void {{function inner(){{}}}}\n}}"
+    );
+    let read = |text: &str| {
+        let (p, h, d) = setup("api.ts", text);
+        let v = Hosted::new(&h, "S", &|| 1, Some(&p));
+        let c = Cancellation::default();
+        let mut q = v.query("first", d, None, 2);
+        let mut rows = vec![];
+        loop {
+            let page = v.structure(&q, &c);
+            assert_eq!(page.status, Status::Ok);
+            let next = page.next_query("next");
+            rows.extend(page.items);
+            let Some(next) = next else { break };
+            q = next;
+            assert!(rows.len() <= 5);
+        }
+        assert_eq!(rows.len(), 5);
+        for method in &rows[1..4] {
+            assert_eq!(method.parent_id.as_ref(), Some(&rows[0].symbol_id));
+            assert!(method.signature.as_deref().unwrap().len() > 4096);
+        }
+        assert_ne!(rows[1].symbol_id, rows[2].symbol_id);
+        assert_eq!(rows[4].name, "inner");
+        assert_eq!(rows[4].parent_id.as_ref(), Some(&rows[3].symbol_id));
+        rows.into_iter().map(|d| d.symbol_id).collect::<Vec<_>>()
+    };
+    let ids = read(&source);
+    assert_eq!(ids, read(&format!("// 😀\r\n{source}")));
+    let changed = read(&source.replace("end:number", "end:boolean"));
+    assert_ne!(ids[1], changed[1]);
+    assert_eq!(ids[2..], changed[2..]);
+}
