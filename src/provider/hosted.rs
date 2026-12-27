@@ -269,8 +269,13 @@ impl View<'_> {
                 .filter(|f| f.kind() == "identifier")
             && let Some(args) = n.child_by_field_name("arguments")
         {
-            if self.check_literals {
-                self.arguments.observe(n, f, args, body, base);
+            if self.check_literals
+                && n.parent().is_some_and(|stmt| {
+                    stmt.kind() == "expression_statement"
+                        && stmt.parent().is_some_and(|p| p.kind() == "program")
+                })
+            {
+                self.arguments.observe(f, args, body, base);
             }
             self.record_call(f, args, base);
         }
