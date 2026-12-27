@@ -138,7 +138,8 @@ fn real_navigation() {
     fs::create_dir_all(dir).unwrap();
     let file = dir.join(format!("case-{}.json", std::process::id()));
     let mut report = vec![];
-    let mut initial = 0;
+    let mut reached = std::collections::BTreeSet::new();
+    let mut parsed = 0;
     for (i, q) in queries.iter().enumerate() {
         let r: Request = serde_json::from_value(q.clone()).unwrap();
         let raw = project.query(q, false);
@@ -157,11 +158,20 @@ fn real_navigation() {
         } else {
             assert!(cached.items.is_empty() && cached.reason.is_some());
         }
-        if i == 0 {
-            initial = web.parses();
-            assert!(initial > 0)
+        // These queries reach each user/role view before its API module.
+        // Only a first visit to a new target may extract more facts.
+        if let Some(target) = expected.get(i)
+            && reached.insert(target["uri"].as_str().unwrap())
+        {
+            assert!(web.parses() > parsed);
+            parsed = web.parses();
         }
-        assert_eq!(web.parses(), initial);
+        assert_eq!(web.parses(), parsed);
+        let again = collect(&shared, &handle, &current, &Cancellation::default());
+        assert_eq!(again.status, cached.status);
+        assert_eq!(again.items, cached.items);
+        assert_eq!(web.parses(), parsed);
+
         fs::write(&file, q.to_string()).unwrap();
         let out = cli()
             .args(["query", "--root", ROOT, "--json", "--request"])
@@ -202,7 +212,7 @@ fn real_navigation() {
         "ruoyi positive={} negative={} parses={} peak={} retained={}",
         expected.len(),
         queries.len() - expected.len(),
-        initial,
+        parsed,
         budget.peak(),
         budget.in_use()
     );
