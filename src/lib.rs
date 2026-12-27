@@ -559,43 +559,61 @@ impl Project {
             hits
         }
     }
-    fn resolve(&self, path: &str, name: &str, local: bool, trace: &mut Resolution) -> Vec<Value> {
-        if trace.seen.len() >= 128 {
-            trace.incomplete = true;
-            return vec![];
-        }
-        if !trace.seen.insert((path.into(), name.into(), local)) {
-            return vec![];
-        }
-        let f = &self.files[path];
-        trace.incomplete |= f.incomplete;
-        let mut out = vec![];
-        for (id, kind, start, export) in &f.symbols {
-            if id == name && !f.scopes.contains_key(start) && (local || *export) {
-                out.push(self.item(path, id, kind, *start))
+    fn resolve<'a>(
+        &'a self,
+        path: &'a str,
+        name: &'a str,
+        local: bool,
+        trace: &mut Resolution,
+    ) -> Vec<Value> {
+        // Borrow names and paths from the current snapshot. Completed branches
+        // can converge on one declaration; re-entering a live branch is a cycle.
+        let mut pending = vec![((path, name, local), false)];
+        let mut active = BTreeMap::new();
+        let mut out = Vec::new();
+        while let Some((key @ (path, name, local), leaving)) = pending.pop() {
+            if trace.cancelled.is_some_and(|check| check()) {
+                trace.incomplete = true;
+                return vec![];
             }
-        }
-        if local {
-            if let Some((spec, target)) = f.imports.get(name) {
-                let modules = self.modules(path, spec, f.type_imports.contains(name), trace);
-                for m in modules {
-                    out.extend(self.resolve(&m, target, false, trace))
+            if leaving {
+                active.insert(key, false);
+                continue;
+            }
+            if let Some(&visiting) = active.get(&key) {
+                trace.incomplete |= visiting;
+                continue;
+            }
+            active.insert(key, true);
+            pending.push((key, true));
+            let f = &self.files[path];
+            trace.incomplete |= f.incomplete;
+            let before = out.len();
+            for (id, kind, start, export) in &f.symbols {
+                if id == name && !f.scopes.contains_key(start) && (local || *export) {
+                    out.push(self.item(path, id, kind, *start))
                 }
             }
-        } else if let Some((src, target)) = f.exports.get(name) {
-            if src.is_empty() {
-                out.extend(self.resolve(path, target, true, trace))
-            } else {
-                let modules = self.modules(path, src, false, trace);
-                for m in modules {
-                    out.extend(self.resolve(&m, target, false, trace))
+            let mut follow = |spec: &str, target: &'a str, types: bool| {
+                for m in self.modules(path, spec, types, trace).into_iter().rev() {
+                    if let Some((module, _)) = self.files.get_key_value(&m) {
+                        pending.push(((module.as_str(), target, false), false));
+                    }
                 }
-            }
-        } else if out.is_empty() && name != "default" {
-            for spec in &f.stars {
-                let modules = self.modules(path, spec, false, trace);
-                for m in modules {
-                    out.extend(self.resolve(&m, name, false, trace))
+            };
+            if local {
+                if let Some((spec, target)) = f.imports.get(name) {
+                    follow(spec, target, f.type_imports.contains(name));
+                }
+            } else if let Some((src, target)) = f.exports.get(name) {
+                if src.is_empty() {
+                    pending.push(((path, target.as_str(), true), false));
+                } else {
+                    follow(src, target, false);
+                }
+            } else if out.len() == before && name != "default" {
+                for spec in f.stars.iter().rev() {
+                    follow(spec, name, false);
                 }
             }
         }
@@ -682,9 +700,9 @@ mod provider;
 pub use provider::{RoutePage, WebAnalysis, WebProvider, create_provider};
 
 #[derive(Default)]
-struct Resolution {
+struct Resolution<'a> {
     ambiguous_module: bool,
-    seen: BTreeSet<(String, String, bool)>,
+    cancelled: Option<&'a dyn Fn() -> bool>,
     incomplete: bool,
 }
 

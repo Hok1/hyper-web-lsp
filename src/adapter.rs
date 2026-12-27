@@ -121,7 +121,11 @@ impl Project {
         let end = offset.saturating_add(limit);
         let mut items = vec![];
         let mut count = 0usize;
-        let mut trace = Resolution::default();
+        let resolution = || Resolution {
+            cancelled: Some(cancelled),
+            ..Default::default()
+        };
+        let mut trace = resolution();
         match q["operation"].as_str() {
             Some("workspaceSymbol" | "documentSymbol") => {
                 let needle = q["query"].as_str().unwrap_or("").to_lowercase();
@@ -193,8 +197,9 @@ impl Project {
                                         return fail("cancelled");
                                     }
                                     for (name, class, start) in &f.implements {
-                                        if self.resolve(p, name, true, &mut Resolution::default())
-                                            == [t.clone()]
+                                        let mut probe = resolution();
+                                        if self.resolve(p, name, true, &mut probe) == [t.clone()]
+                                            && !probe.incomplete
                                         {
                                             items.push(self.item(p, class, "class", *start))
                                         }
@@ -221,7 +226,7 @@ impl Project {
                             if target["name"] != *id && !file.imports.contains_key(id) {
                                 continue;
                             }
-                            let mut probe = Resolution::default();
+                            let mut probe = resolution();
                             let defs = self.binding(p, id, *start, &mut probe);
                             if probe.incomplete || defs.len() != 1 || defs[0] != target {
                                 continue;
@@ -288,6 +293,9 @@ impl Project {
         ) {
             count = items.len();
             items = items.into_iter().skip(offset).take(limit).collect()
+        }
+        if cancelled() {
+            return fail("cancelled");
         }
         if count > end {
             result["nextCursor"] = json!(format!("{prefix}{end}"))
