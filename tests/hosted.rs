@@ -211,10 +211,10 @@ fn visible_after_two_thousand_declarations() {
 #[test]
 fn long_method_signature_keeps_overload_identity_and_child_across_pages() {
     let fields = (0..350)
-        .map(|i| format!("field{i}:string;"))
+        .map(|i| format!("field{i}:string,"))
         .collect::<String>();
     let source = format!(
-        "export class Api {{\n load(value:{{{fields}end:number}}):void;\n load(value:{{{fields}end:string}}):void;\n load(value:{{{fields}end:unknown}}):void {{function inner(){{}}}}\n}}"
+        "export class Api {{\n load({fields}end:number):void;\n load({fields}end:string):void;\n load({fields}end:unknown):void {{function inner(){{}}}}\n}}"
     );
     let read = |text: &str| {
         let (p, h, d) = setup("api.ts", text);
