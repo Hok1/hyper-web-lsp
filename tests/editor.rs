@@ -345,6 +345,7 @@ function nestedVar() { load(4); if (ready) {var load=other} }
 function local() { load(5); function load(){} }
 function inner(){ items.map(load => load(6)) }
 function late() { load(7); const {get:load}=other }
+function loop() { load(8); for (var load of rows) {} }
 </script>"#;
     for text in [real, shadows] {
         let files = [
@@ -416,7 +417,7 @@ function late() { load(7); const {get:load}=other }
             check("getUser(userId).then", "getUser(userId)");
         } else {
             check("load(id).then", "getUser(userId)");
-            for i in 1..=7 {
+            for i in 1..=8 {
                 check(&format!("load({i})"), "");
             }
         }
