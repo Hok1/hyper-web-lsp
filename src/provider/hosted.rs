@@ -898,6 +898,7 @@ impl WebProvider {
                 }
                 if !is_package(&key)
                     && key != "tsconfig.json"
+                    && !key.ends_with("/tsconfig.json")
                     && !matches!(
                         key.rsplit('.').next(),
                         Some("ts" | "tsx" | "js" | "jsx" | "vue")
@@ -912,10 +913,16 @@ impl WebProvider {
             }
             // Resolve forward dependencies first. A later importer may still need
             // a barrel already visited during reverse discovery.
-            let mut reverse = pending.keys().cloned().collect::<Vec<_>>().into_iter();
+            let mut reverse = pending
+                .keys()
+                .cloned()
+                .collect::<std::collections::VecDeque<_>>();
             let mut queue = std::collections::VecDeque::from(["tsconfig.json".to_owned()]);
-            if !available.contains("tsconfig.json") && pending.contains_key("vite.config.js") {
-                queue.push_back("vite.config.js".into());
+            if let Some(owner) = project.vite_owner(
+                &project.relative(uri).ok_or(Status::Error)?,
+                Some(&available),
+            ) {
+                queue.push_back(owner);
             }
             if matches!(scope, Search::Members { .. }) {
                 queue.extend(["package.json".to_owned(), "pnpm-workspace.yaml".to_owned()]);
@@ -994,7 +1001,7 @@ impl WebProvider {
                 if !required && !matches!(scope, Search::Relations) {
                     break;
                 }
-                let Some(key) = queue.pop_front().or_else(|| reverse.next()) else {
+                let Some(key) = queue.pop_front().or_else(|| reverse.pop_front()) else {
                     break;
                 };
                 let Some(other) = pending.get(&key).cloned() else {
@@ -1006,7 +1013,10 @@ impl WebProvider {
                     continue;
                 }
                 let Ok(data) = h.read(&s.session_id, &other) else {
-                    if manifest || is_package(&key) {
+                    if manifest
+                        || is_package(&key)
+                        || key.rsplit('/').next() == Some("vite.config.js")
+                    {
                         return Err(Status::Stale);
                     }
                     continue;
@@ -1020,6 +1030,21 @@ impl WebProvider {
                 {
                     continue;
                 }
+                // A re-export or reverse importer may belong to another project.
+                // Resolve its config once, before following its own alias edges.
+                if data.text.contains("@/")
+                    && let Some(owner) = project.vite_owner(&key, Some(&available))
+                    && owner != key
+                    && pending.contains_key(&owner)
+                {
+                    if required {
+                        queue.push_front(key);
+                    } else {
+                        reverse.push_front(key);
+                    }
+                    queue.push_front(owner);
+                    continue;
+                }
                 pending.remove(&key);
                 let before = budget;
                 let additional = super::source_lease(h, data.text.len(), &mut budget)?;
@@ -1030,7 +1055,9 @@ impl WebProvider {
                 } else {
                     let retained = live.len();
                     let parsed = load(&other, data.text.clone(), &mut live)?;
-                    if key == "vite.config.js" && parsed.imports.vite_alias.is_some() {
+                    if key.rsplit('/').next() == Some("vite.config.js")
+                        && parsed.imports.vite_alias.is_some()
+                    {
                         project.files.insert(
                             key.clone(),
                             Arc::new(crate::File {

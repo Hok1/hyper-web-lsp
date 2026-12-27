@@ -298,6 +298,11 @@ impl Project {
             }
             return;
         }
+        // Nested TypeScript projects are boundaries, not root configuration.
+        if path.ends_with("/tsconfig.json") {
+            self.files.insert(path.into(), Default::default());
+            return;
+        }
         let mut f = File::default();
         let mut parser = Parser::new();
         let lang = if path.ends_with("sx") || path.ends_with(".js") {
@@ -308,7 +313,7 @@ impl Project {
         parser.set_language(&lang.into()).unwrap();
         let mut parse = |base: usize, body: &str| {
             if let Some(tree) = parser.parse(body, None) {
-                if path == "vite.config.js" {
+                if path.rsplit('/').next() == Some("vite.config.js") {
                     f.vite_alias = vite::alias(tree.root_node(), body);
                 }
                 f.incomplete |= tree.root_node().has_error();
@@ -357,6 +362,29 @@ impl Project {
                 })
         })
     }
+    // Walk only the importing module's ancestors. A nearer unsupported
+    // configuration blocks fallback even if a parent also has a matching file.
+    fn vite_owner(&self, path: &str, available: Option<&BTreeSet<String>>) -> Option<String> {
+        let exists =
+            |key: &str| self.files.contains_key(key) || available.is_some_and(|a| a.contains(key));
+        let mut prefix = path;
+        loop {
+            prefix = prefix
+                .rsplit_once('/')
+                .map_or("", |(dir, _)| &prefix[..dir.len() + 1]);
+            if exists(&format!("{prefix}tsconfig.json"))
+                || exists(&format!("{prefix}vite.config.ts"))
+            {
+                return None;
+            }
+            let key = format!("{prefix}vite.config.js");
+            if exists(&key) {
+                return Some(key);
+            }
+            prefix = prefix.strip_suffix('/')?;
+        }
+    }
+
     fn candidates(
         &self,
         path: &str,
@@ -394,11 +422,14 @@ impl Project {
         }
         if self.config.is_null()
             && let Some(tail) = spec.strip_prefix("@/")
-            && let Some(dir) = self
-                .files
-                .get("vite.config.js")
-                .and_then(|f| f.vite_alias.as_ref())
         {
+            let Some(owner) = self.vite_owner(path, available) else {
+                return vec![];
+            };
+            let Some(alias) = self.files.get(&owner).and_then(|f| f.vite_alias.as_ref()) else {
+                return vec![];
+            };
+            let dir = format!("{}{alias}", owner.strip_suffix("vite.config.js").unwrap());
             if tail.contains(['\\', ':', '?', '#', '%'])
                 || tail.split('/').any(|part| matches!(part, "" | "." | ".."))
             {
