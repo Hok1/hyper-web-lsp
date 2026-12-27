@@ -571,3 +571,17 @@ function skip(fetch:any){fetch('/not-an-http-call')}
     assert_eq!(paths["items"].as_array().unwrap().len(), 3);
     assert_eq!(paths["complete"], true);
 }
+
+#[test]
+fn unknown_request_origin_keeps_only_a_partial_candidate() {
+    let mut p = Project::default();
+    p.put(
+        "api.ts",
+        "import request from './external-wrapper'; request({url:'/existing',method:'POST'})",
+    );
+    let r = p.query(&request("routes"), false);
+    assert_eq!(r["status"], "partial");
+    assert_eq!(r["items"][0]["path"], "/existing");
+    assert_eq!(r["items"][0]["confidence"], "inferred");
+    assert_eq!(r["complete"], false);
+}
