@@ -21,36 +21,78 @@ pub(super) fn matches_query(url: &str, query: &str) -> bool {
         .contains(query)
 }
 
-fn literal(n: Node, s: &str) -> Option<String> {
-    let raw = &s[n.byte_range()];
-    match n.kind() {
-        "string" if raw.len() >= 2 && !raw.contains('\\') => Some(raw[1..raw.len() - 1].into()),
-        "binary_expression"
-            if n.child_by_field_name("operator")?.kind() == "+"
-                && n.named_child(0)?.kind() != "number" =>
-        {
-            Some(literal(n.named_child(0)?, s)? + &literal(n.named_child(1)?, s)?)
+// JS prints integer values in decimal, not the spelling in the source.
+// Leave rounding, legacy octal, exponent notation and BigInt unproven.
+fn template_integer(raw: &str) -> Option<u64> {
+    let (digits, radix) = match raw.as_bytes() {
+        [b'0', b'x' | b'X', ..] => (&raw[2..], 16),
+        [b'0', b'o' | b'O', ..] => (&raw[2..], 8),
+        [b'0', b'b' | b'B', ..] => (&raw[2..], 2),
+        [b'0', _, ..] => return None,
+        _ => (raw, 10),
+    };
+    let mut value = 0u64;
+    for part in digits.split('_') {
+        if part.is_empty() {
+            return None;
         }
-        "template_string" => {
-            let mut out = String::new();
-            for part in n.named_children(&mut n.walk()) {
-                match part.kind() {
-                    "string_fragment" => out.push_str(&s[part.byte_range()]),
-                    "template_substitution" => {
-                        let x = part.named_child(0)?;
-                        if x.kind() == "number" {
-                            out.push_str(&s[x.byte_range()])
-                        } else {
-                            out += &literal(x, s)?
-                        }
-                    }
-                    _ => return None,
-                }
-            }
-            Some(out)
+        for digit in part.chars() {
+            value = value
+                .checked_mul(radix.into())?
+                .checked_add(digit.to_digit(radix)?.into())?;
         }
-        _ => None,
     }
+    (value < (1u64 << 53)).then_some(value)
+}
+
+fn literal(n: Node, s: &str) -> Option<String> {
+    if n.has_error() {
+        return None;
+    }
+    // Plain quoted paths and methods do not need a traversal stack.
+    if n.kind() == "string" {
+        let raw = &s[n.byte_range()];
+        return (raw.len() >= 2 && !raw.contains('\\')).then(|| raw[1..raw.len() - 1].into());
+    }
+    let mut out = String::new();
+    let mut pending = vec![(n, false)];
+    while let Some((node, numeric)) = pending.pop() {
+        let raw = &s[node.byte_range()];
+        match node.kind() {
+            "string" if raw.len() >= 2 && !raw.contains('\\') => {
+                out.push_str(&raw[1..raw.len() - 1])
+            }
+            "binary_expression" if node.child_by_field_name("operator")?.kind() == "+" => {
+                // Both operands must themselves be strings. Never concatenate
+                // numeric addition as if it were a string.
+                pending.push((node.child_by_field_name("right")?, false));
+                pending.push((node.child_by_field_name("left")?, false));
+            }
+            "template_string" => {
+                let start = pending.len();
+                pending.extend(
+                    node.named_children(&mut node.walk())
+                        .map(|part| (part, false)),
+                );
+                pending[start..].reverse();
+            }
+            "string_fragment" => out.push_str(raw),
+            "template_substitution" | "parenthesized_expression" => {
+                let mut cursor = node.walk();
+                let mut parts = node
+                    .named_children(&mut cursor)
+                    .filter(|p| p.kind() != "comment");
+                let expr = parts.next()?;
+                if parts.next().is_some() {
+                    return None;
+                }
+                pending.push((expr, numeric || node.kind() == "template_substitution"));
+            }
+            "number" if numeric => out.push_str(&template_integer(raw)?.to_string()),
+            _ => return None,
+        }
+    }
+    Some(out)
 }
 pub(super) fn call(f: &mut File, n: Node, s: &str, base: usize) -> Option<()> {
     let fun = &s[n.child_by_field_name("function")?.byte_range()];
