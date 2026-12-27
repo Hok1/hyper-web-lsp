@@ -105,17 +105,26 @@ impl Project {
         key.to_string().hash(&mut h);
         self.root.hash(&mut h);
         self.snapshot.hash(&mut h);
-        let prefix = format!("{:016x}-", h.finish());
-        let offset = if q["cursor"].is_null() {
-            0
-        } else if let Some(i) = q["cursor"]
-            .as_str()
-            .and_then(|s| s.strip_prefix(&prefix))
-            .and_then(|s| s.parse::<usize>().ok())
-        {
-            i
-        } else {
-            return fail("stale");
+        // The CLI continues in a fresh process: use a deterministic snapshot
+        // check, including the position rather than trusting an appended offset.
+        let cursor = |offset: usize| {
+            let mut state = h.clone();
+            offset.hash(&mut state);
+            format!("{:016x}-{offset}", state.finish())
+        };
+        let offset = match &q["cursor"] {
+            Value::Null => 0,
+            Value::String(raw) => {
+                let Some(i) = raw
+                    .split_once('-')
+                    .and_then(|(_, n)| n.parse().ok())
+                    .filter(|&i| cursor(i) == *raw)
+                else {
+                    return fail("stale");
+                };
+                i
+            }
+            _ => return fail("stale"),
         };
         let limit = q["limit"].as_u64().unwrap_or(50).clamp(1, 200) as usize;
         let end = offset.saturating_add(limit);
@@ -298,7 +307,7 @@ impl Project {
             return fail("cancelled");
         }
         if count > end {
-            result["nextCursor"] = json!(format!("{prefix}{end}"))
+            result["nextCursor"] = json!(cursor(end))
         }
         if trace.ambiguous_module {
             for item in &mut items {

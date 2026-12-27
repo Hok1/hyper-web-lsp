@@ -489,3 +489,33 @@ fetch(`/api/${/*comment*/42}`);"#;
     assert_eq!(filtered["items"].as_array().unwrap().len(), 2);
     assert_eq!(filtered["complete"], true);
 }
+
+#[test]
+fn corrupted_continuations_never_silently_skip_an_h1_page() {
+    let mut p = Project::default();
+    p.put(
+        "api.ts",
+        "function load(){} load(); load(); load(); fetch('/a');fetch('/b');fetch('/c')",
+    );
+    for mut query in [request("routes"), at("references", "api.ts", 10)] {
+        if query["operation"] == "references" {
+            query["includeDeclaration"] = json!(false);
+        }
+        query["limit"] = json!(1);
+        let first = p.query(&query, false);
+        let valid = first["nextCursor"].as_str().unwrap();
+        let mut broken = valid.to_owned();
+        let last = broken.pop().unwrap();
+        broken.push(if last == '2' { '3' } else { '2' });
+        query["cursor"] = json!(broken);
+        let stale = p.query(&query, false);
+        assert_eq!(stale["status"], "stale", "{stale}");
+        assert!(stale["items"].as_array().unwrap().is_empty());
+        query["cursor"] = json!(valid);
+        query["requestId"] = json!("continue");
+        let next = p.query(&query, false);
+        assert_eq!(next["items"].as_array().unwrap().len(), 1);
+        assert_ne!(first["items"], next["items"]);
+        assert!(next["nextCursor"].is_string());
+    }
+}
