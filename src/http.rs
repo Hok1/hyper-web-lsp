@@ -317,6 +317,25 @@ impl<'s, 'tree> Clients<'s, 'tree> {
         }
     }
 }
+// Verb helpers take their URL positionally. Only inspect the config's
+// own keys, never the data payload or nested request parameters.
+fn preserves_axios_endpoint(config: Node, s: &str) -> bool {
+    config.kind() == "object"
+        && config.named_children(&mut config.walk()).all(|part| {
+            let key = match part.kind() {
+                "comment" => return true,
+                "shorthand_property_identifier" => part,
+                "pair" => match part.child_by_field_name("key") {
+                    Some(k) if k.kind() != "computed_property_name" => k,
+                    _ => return false,
+                },
+                _ => return false,
+            };
+            let name = s[key.byte_range()].trim_matches(['\'', '"']);
+            !name.contains('\\') && !matches!(name, "baseURL" | "__proto__")
+        })
+}
+
 fn call(
     f: &mut File,
     n: Node,
@@ -342,6 +361,19 @@ fn call(
         _ => return None,
     };
     let mut certain = client.proven;
+    if let Some(verb) = verb {
+        // POST, PUT and PATCH accept a body before the optional config.
+        if matches!(verb, "post" | "put" | "patch")
+            && values
+                .next()
+                .is_some_and(|body| body.kind() == "spread_element")
+        {
+            certain = false;
+        }
+        if let Some(config) = values.next() {
+            certain &= preserves_axios_endpoint(config, s);
+        }
+    }
     let options = if arg.kind() == "object" {
         Some(arg)
     } else if fun == "fetch" {
