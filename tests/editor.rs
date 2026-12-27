@@ -2060,3 +2060,61 @@ fn vue_runtime_calls_distinguish_type_modifiers_from_exported_names() {
         }
     }
 }
+
+#[test]
+fn imported_callee_follows_local_pages_and_rechecks_the_barrel() {
+    let root = "file:///fixture/";
+    let body = "import {fetchRow as load} from './index';\nfunction loadA(){}\nfunction loadB(){}\nfunction run(){load(1)}";
+    let rt = shared::Runtime::new("W", root, Arc::new(Budget::new(12_000_000))).unwrap();
+    let web = hyper_web_lsp::WebAnalysis::install(&rt, root, 1_000_000).unwrap();
+    let save = |path: &str, source: &str| Change::Saved {
+        uri: format!("{root}{path}"),
+        text: source.into(),
+    };
+    rt.apply(&[
+        save("app.ts", body),
+        save("index.ts", "export * from './a'"),
+        save("a.ts", "export function fetchRow(n:number){}"),
+        save("b.ts", "export function fetchRow(s:string){}"),
+    ])
+    .unwrap();
+    let p = web.provider(rt.session("S").unwrap()).unwrap();
+    let h = p.attach("W", serde_json::json!({}), 2_000_000).unwrap();
+    let g = || h.revision();
+    let e = Editor::new(&h, "S", &g, Some(&p));
+    let c = Cancellation::default();
+    let first = || {
+        e.query(
+            "page",
+            Some(Document {
+                uri: format!("{root}app.ts"),
+                version: 1,
+            }),
+            Action::Completion {
+                position: position(body, body.find("load(1)").unwrap() + 3).unwrap(),
+                trigger: None,
+            },
+            1,
+        )
+    };
+    let check = |expected: &[&str]| {
+        let mut next = Some(first());
+        for &name in expected {
+            let page = e.run(next.take().unwrap(), &c);
+            assert_eq!(page.status, Status::Partial);
+            assert!(
+                matches!(&page.items[..],[Entry::Completion{label,..}] if label==name),
+                "{:?}",
+                page.items
+            );
+            next = page.next;
+        }
+        assert!(next.is_none());
+    };
+    check(&["loadA", "loadB", "load"]);
+    let old = e.run(first(), &c).next.unwrap();
+    rt.apply(&[save("index.ts", "export * from './a';export * from './b'")])
+        .unwrap();
+    assert_eq!(e.run(old, &c).status, Status::Stale);
+    check(&["loadA", "loadB"]);
+}

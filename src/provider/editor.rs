@@ -265,6 +265,8 @@ impl EditorProvider for WebProvider {
                                     imports: vec![],
                                 })
                             {
+                                // A local overflow already proved there is another page.
+                                imported_call = None;
                                 break;
                             }
                         }
