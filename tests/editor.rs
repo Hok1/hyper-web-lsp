@@ -2353,6 +2353,9 @@ fn ruoyi_unbound_call_and_typed_import_have_source_aligned_edits() {
     for text in [
         "const info=`listUs(1) ${other}`",
         "const info=`${other} listUs(1)`",
+        r#"const info=`\${listUs(1)}`"#,
+        "const info=`${/}/.test(x) && listUser}`;\nlistUs(1)",
+        "const info=`${/* } */ listUser}`;\nlistUs(1)",
         "const info=`${listUser}`;\nlistUs(1)",
         "const info=`${`${listUser}`}`;\nlistUs(1)",
         "const info=`${({x:1}).x + listUser}`;\nlistUs(1)",

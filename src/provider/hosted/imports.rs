@@ -120,6 +120,21 @@ impl View<'_> {
         })
     }
 
+    // Calls inside variable initializers are not necessarily in the
+    // top-level call table. Require the identifier to start a real
+    // substitution, never just a textual ${ in a comment or string.
+    pub(in crate::provider) fn interpolated_call(&self, text: &str, a: usize, b: usize) -> bool {
+        !self.gap
+            && a < b
+            && text[b..].starts_with('(')
+            && self.code_spans(text, 0..text.len()).any(|code| {
+                code.start <= a
+                    && b < code.end
+                    && text[..code.start].ends_with("${")
+                    && text[code.start..a].trim().is_empty()
+            })
+    }
+
     pub(in crate::provider) fn import_site(
         &self,
         uri: &str,
@@ -177,6 +192,7 @@ impl View<'_> {
                 })
             });
         let types = if handler
+            || self.interpolated_call(text, start, end)
             || self
                 .call_at(start, true)
                 .is_some_and(|(a, b, ..)| (*a, *b) == (start, end))
