@@ -1764,3 +1764,56 @@ fn compact_ids_ignore_legacy_v27_and_reopen_with_stable_disambiguation() {
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn manifest_navigation_reads_each_source_once_and_rejects_lost_authority() {
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    #[derive(Default)]
+    struct Files {
+        reads: AtomicUsize,
+        deny_at: AtomicUsize,
+    }
+    impl shared::WorkspaceFiles for Files {
+        fn visit(&self, _: &Cancellation, f: &mut dyn FnMut(&str) -> Result<()>) -> Result<()> {
+            f(URI)?;
+            f("file:///fixture/b.ts")
+        }
+        fn read(&self, uri: &str) -> Result<Arc<str>> {
+            let n = self.reads.fetch_add(1, SeqCst) + 1;
+            if self.deny_at.load(SeqCst) == n {
+                return Err(Error::Denied);
+            }
+            Ok(if uri == URI {
+                "export const alpha=1"
+            } else {
+                "export const beta=2"
+            }
+            .into())
+        }
+    }
+    let files = Arc::new(Files::default());
+    let rt = Runtime::new("W", ROOT, Arc::new(Budget::new(8_000_000))).unwrap();
+    let web = WebAnalysis::install(&rt, ROOT, 2_000_000).unwrap();
+    let p = web
+        .provider_with_files(rt.session("A").unwrap(), files.clone())
+        .unwrap();
+    let h = p.attach("W", json!({}), 1_000_000).unwrap();
+    let q:Request=serde_json::from_value(json!({"contract":"H1","requestId":"q","workspaceId":"W","sessionId":"A","revision":h.revision(),"operation":"workspaceSymbol","query":"absent"})).unwrap();
+    let c = Cancellation::default();
+    let page = collect(&p, &h, &q, &c);
+    assert_eq!(page.status, Status::Ok);
+    assert!(page.items.is_empty());
+    // No returned ranges to reauthorize in Delivery.
+    assert_eq!(files.reads.swap(0, SeqCst), 2);
+    files.deny_at.store(2, SeqCst);
+    let failed = symbols(&p, &h, "A");
+    assert!(!failed.complete && failed.items.is_empty());
+    assert!(matches!(failed.status, Status::Stale | Status::Error));
+    files.deny_at.store(0, SeqCst);
+    assert_eq!(symbols(&p, &h, "A").items.len(), 2);
+    let stopped = Cancellation::default();
+    stopped.cancel();
+    let reads = files.reads.load(SeqCst);
+    assert_eq!(collect(&p, &h, &q, &stopped).status, Status::Cancelled);
+    assert_eq!(files.reads.load(SeqCst), reads);
+}
