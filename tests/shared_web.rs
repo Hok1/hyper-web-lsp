@@ -1772,11 +1772,16 @@ fn manifest_navigation_reads_each_source_once_and_rejects_lost_authority() {
     struct Files {
         reads: AtomicUsize,
         deny_at: AtomicUsize,
+        revoke_at: AtomicUsize,
     }
     impl shared::WorkspaceFiles for Files {
         fn visit(&self, _: &Cancellation, f: &mut dyn FnMut(&str) -> Result<()>) -> Result<()> {
             f(URI)?;
             f("file:///fixture/b.ts")
+        }
+        fn current(&self) -> bool {
+            self.revoke_at.load(SeqCst) == 0
+                || self.reads.load(SeqCst) < self.revoke_at.load(SeqCst)
         }
         fn read(&self, uri: &str) -> Result<Arc<str>> {
             let n = self.reads.fetch_add(1, SeqCst) + 1;
@@ -1816,4 +1821,9 @@ fn manifest_navigation_reads_each_source_once_and_rejects_lost_authority() {
     let reads = files.reads.load(SeqCst);
     assert_eq!(collect(&p, &h, &q, &stopped).status, Status::Cancelled);
     assert_eq!(files.reads.load(SeqCst), reads);
+    // Invalidate the bound epoch inside the next read. No result may escape.
+    files.revoke_at.store(reads + 1, SeqCst);
+    let revoked = symbols(&p, &h, "A");
+    assert_eq!(revoked.status, Status::Stale);
+    assert!(revoked.items.is_empty());
 }

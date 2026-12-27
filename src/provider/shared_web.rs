@@ -208,12 +208,9 @@ impl Binding {
         session: &str,
         uri: &str,
         c: &Cancellation,
-    ) -> std::result::Result<(Snapshot, crate::File), Status> {
-        let pair = h
-            .read_with_facts(session, &self.spec, uri, c)
-            .map_err(Self::fact_error)?;
-        let file = WebAnalysis::decode_file(pair.facts.as_slice())?;
-        Ok((pair.snapshot, file))
+    ) -> std::result::Result<shared::AnalyzedSnapshot, Status> {
+        h.read_with_facts(session, &self.spec, uri, c)
+            .map_err(Self::fact_error)
     }
     pub fn file(
         &self,

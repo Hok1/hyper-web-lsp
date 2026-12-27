@@ -277,15 +277,11 @@ impl WebProvider {
             });
         let mut pending = Vec::new();
         let mut live = Vec::new();
-        let record = |project: &mut Project, path: &str, s: Snapshot, file: crate::File| {
-            project.record_input(path, &s.text);
-            project.files.insert(path.into(), file.into());
-            project.texts.insert(path.into(), s.text);
-        };
         let mut load = |project: &mut Project,
                         path: &str,
                         uri: &str,
-                        s: Snapshot|
+                        s: Snapshot,
+                        prepared: Option<std::result::Result<crate::File, Status>>|
          -> std::result::Result<(), Status> {
             if c.cancelled() {
                 return Err(Status::Cancelled);
@@ -295,11 +291,15 @@ impl WebProvider {
                 && !path.ends_with(".json")
                 && !path.ends_with(".yaml")
             {
-                let file = match binding.file(h, &r.session_id, uri, c, defer) {
+                let file = match prepared
+                    .unwrap_or_else(|| binding.file(h, &r.session_id, uri, c, defer))
+                {
                     Err(Status::BudgetExceeded) => binding.live(h, uri, &s.text, c, &mut live)?.0,
                     result => result?,
                 };
-                record(project, path, s, file);
+                project.record_input(path, &s.text);
+                project.files.insert(path.into(), file.into());
+                project.texts.insert(path.into(), s.text);
             } else if let Some(prev) = prior.as_mut()
                 && prev.texts.get(path) == Some(&s.text)
                 && let Some(file) = prev.files.remove(path)
@@ -319,6 +319,7 @@ impl WebProvider {
                 }
                 // The bound host supplies text and facts from one authorized read.
                 // Keep route prefiltering and configuration reads source-only.
+                let mut prepared = None;
                 if manifest
                     && r.operation != Operation::Routes
                     && !path.ends_with(".json")
@@ -326,16 +327,17 @@ impl WebProvider {
                     && let Some(binding) = &self.shared
                 {
                     match binding.navigation_input(h, &r.session_id, uri, c) {
-                        Ok((s, file)) => {
-                            if s.revision != r.revision {
+                        Ok(pair) => {
+                            if pair.snapshot.revision != r.revision {
                                 return Err(Status::Stale);
                             }
-                            extra.extend(source_lease(h, s.text.len(), &mut left)?);
-                            record(project, path, s, file);
-                            return Ok(());
+                            // Transfer source accounting before the transient lease drops.
+                            extra.extend(source_lease(h, pair.snapshot.text.len(), &mut left)?);
+                            let file = WebAnalysis::decode_file(pair.facts.as_slice())?;
+                            return load(project, path, uri, pair.snapshot, Some(Ok(file)));
                         }
-                        // Re-enter the existing leased live fallback only on resource pressure.
-                        Err(Status::BudgetExceeded) => (),
+                        // Obtain the source for live analysis without a second facts attempt.
+                        Err(Status::BudgetExceeded) => prepared = Some(Err(Status::BudgetExceeded)),
                         Err(status) => return Err(status),
                     }
                 }
@@ -360,7 +362,7 @@ impl WebProvider {
                     pending.push((path.to_owned(), uri.to_owned(), s));
                     return Ok(());
                 }
-                load(project, path, uri, s)
+                load(project, path, uri, s, prepared)
             };
         for uri in uris {
             if c.cancelled() {
@@ -409,7 +411,7 @@ impl WebProvider {
                 if partial {
                     project.record_input(&path, &snap.text);
                 } else {
-                    load(&mut project, &path, &uri, snap)?;
+                    load(&mut project, &path, &uri, snap, None)?;
                     partial = project.files.get(&path).is_some_and(|file| file.incomplete);
                 }
             }

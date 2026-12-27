@@ -15,9 +15,8 @@ s=p.read_text(encoding='utf8')
 s=s.replace("let view = hosted::parse(","let syntax=crate::probe::Timer::start(0);let view = hosted::parse(",1).replace("serde_json::to_writer(out,", "drop(syntax);let _encoding=crate::probe::Timer::start(1);serde_json::to_writer(out,",1)
 s=s.replace("h.file_facts(session, &self.spec, uri, c)", "{let _timer=crate::probe::Timer::start(2);h.file_facts(session, &self.spec, uri, c)}")
 if "fn navigation_input" in s:
- a=s.index("let pair",s.index("fn navigation_input"))
- b=s.index("let file =",a)
- s=s[:a]+"let core=crate::probe::Timer::start(2);"+s[a:b]+"drop(core);"+s[b:]
+ a=s.index("h.read_with_facts",s.index("fn navigation_input"))
+ s=s[:a]+"let _core=crate::probe::Timer::start(2);"+s[a:]
 p.write_text(s,encoding='utf8')
 p=Path('src/provider.rs')
 s=p.read_text(encoding='utf8').replace('let result = project.query_checked(', 'let results=crate::probe::Timer::start(3);let result = project.query_checked(').replace('        let cache = self.cache.lock()', '        let cache = self.cache.lock()')
