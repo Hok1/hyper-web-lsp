@@ -692,6 +692,13 @@ export default defineConfig(({ mode, command }) => {
         }
     };
     check(true);
+    rt.apply(&[put("tsconfig.json", "{")]).unwrap();
+    check(false);
+    rt.apply(&[Change::Deleted {
+        uri: format!("{ROOT}tsconfig.json"),
+    }])
+    .unwrap();
+    check(true);
     let old = ticket();
     let parses = web.parses();
     check(true);
@@ -706,6 +713,7 @@ export default defineConfig(({ mode, command }) => {
         config.replace("'@':", "'@':'wrong','@':"),
         config.replace("'@':", "...other,'@':"),
         config.replace("'@':", "[key]:"),
+        config.replace("'@':", "'@/api':'other','@':"),
         format!("/*{config}*/"),
     ] {
         rt.apply(&[put("vite.config.js", &bad)]).unwrap();

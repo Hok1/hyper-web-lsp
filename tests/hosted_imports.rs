@@ -65,6 +65,48 @@ fn path_alias() {
     assert_eq!(links(&v, "a.ts")[0].target.document, doc("src/i.ts"));
 }
 #[test]
+fn vite_barrel_uses_the_same_origin_for_both_relation_directions() {
+    let (p, h) = setup(&[
+        (
+            "vite.config.js",
+            "import {defineConfig} from 'vite'; import path from 'node:path'; export default defineConfig({ resolve:{alias:{'@':path.resolve(__dirname,'./src')}} })",
+        ),
+        (
+            "src/types.ts",
+            "export interface Api {} export class Base { run(n:number): void {} }",
+        ),
+        (
+            "src/barrel.ts",
+            "export { Api as UserApi, Base as Parent } from './types'",
+        ),
+        (
+            "app.ts",
+            "import {UserApi, Parent} from '@/barrel'; class User extends Parent implements UserApi {override run(n:number): void {}}",
+        ),
+        (
+            "elsewhere.ts",
+            "export interface UserApi {} export class Parent { run(n:number): void {} }",
+        ),
+    ]);
+    let v = Hosted::new(&h, "S", &|| 1, Some(&p));
+    let forward = links(&v, "app.ts");
+    let reverse = links(&v, "src/types.ts");
+    assert_eq!(forward.len(), 2);
+    assert_eq!(reverse.len(), 2);
+    for (kind, back) in [
+        (RelationKind::Implements, RelationKind::ImplementedBy),
+        (RelationKind::Override, RelationKind::OverriddenBy),
+    ] {
+        let edge = forward.iter().find(|e| e.kind == kind).unwrap();
+        assert_eq!(edge.target.document, doc("src/types.ts"));
+        assert!(reverse.iter().any(|r| r.kind == back
+            && r.target.symbol_id == edge.source.symbol_id
+            && r.source.symbol_id == edge.target.symbol_id));
+    }
+    assert!(links(&v, "elsewhere.ts").is_empty());
+}
+
+#[test]
 fn renamed_barrel() {
     let (p, h) = setup(&[
         ("tsconfig.json", CONFIG),

@@ -34,7 +34,7 @@ fn property<'a>(node: Node<'a>, text: &str, wanted: &str) -> Option<Node<'a>> {
             "string" => literal(raw)?,
             _ => return None,
         };
-        if key == "__proto__" {
+        if key == "__proto__" || (wanted == "@" && key.starts_with("@/")) {
             return None;
         }
         if key == wanted && found.replace(pair.child_by_field_name("value")?).is_some() {

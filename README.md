@@ -115,3 +115,9 @@ Windows persistent 探针支持 `-Modes manifest-cached`，需将 WEB_PROBE_CACH
 [若依用户列表跨入口验收](docs/g2/ruoyi-provider-flow.md)覆盖两个会话的定义、悬停、参数提示、路由与草稿关闭。
 
 [Windows G2 全量路由验收](docs/g2/full-routes.md)提供独立进程的六模式逐项检查，区分四文件 CI 样本和 166 文件混合快照。
+
+### Vite 静态别名
+
+根目录缺少 tsconfig.json 时，Web 可从授权的 vite.config.js 提取静态 @ 映射。仅识别从 vite 导入的 defineConfig，配置须为直接对象或具有单一顶层返回的箭头函数。resolve.alias 中的 @ 必须经从 path 或 node:path 默认导入的 path.resolve(__dirname, './目录') 指向根内目录。只在已授权候选唯一时解析。动态键、展开、冲突、未挂载配置和歧义保留 Partial。不会运行插件、加载环境变量或执行配置。其他配置入口、运行时插件改写与完整 Vite 解析不在本规则覆盖内。
+
+Windows CI 的 g2-windows-probe 短期产物包含同次运行验证过的 Debug 探针。使用前核对工作流提交、归档摘要和 Record Windows probe identity 步骤中的可执行文件 SHA-256，运行方式见[完整快照清单](docs/g2/full-routes.md)。

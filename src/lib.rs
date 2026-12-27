@@ -291,6 +291,11 @@ impl Project {
         }
         if path == "tsconfig.json" {
             self.config = config::tsconfig(s);
+            // Null is reserved for an absent file. An invalid explicit
+            // configuration must not silently enable another resolver.
+            if self.config.is_null() {
+                self.config = json!({});
+            }
             return;
         }
         let mut f = File::default();
