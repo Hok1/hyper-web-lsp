@@ -18,6 +18,8 @@ jobs:
       - run: cargo test --workspace --locked --offline
       - run: cargo clippy --workspace --all-targets --features persistent --locked --offline -- -D warnings
       - run: cargo test --workspace --features persistent --locked --offline
+      - name: Record RuoYi shared provider timings and leases
+        run: cargo test --locked --offline --features persistent --test shared_web ruoyi_user_flow_across_shared_provider_surfaces -- --exact --nocapture
       - name: Compare public RuoYi routes across process boundaries
         shell: pwsh
         run: |
