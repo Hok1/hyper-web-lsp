@@ -1949,7 +1949,7 @@ fn vue_runtime_calls_distinguish_type_modifiers_from_exported_names() {
             "tsconfig.json",
             r#"{"compilerOptions":{"paths":{"@/*":["src/*"]}}}"#,
         ),
-        save("src/api.ts", "export function listUser(id:number):void {}"),
+        save("src/api.ts", "export interface User { name:string } export function listUser(id:number):User { throw 0 }"),
         save("other.ts", "export function load(id:string):void {}"),
     ])
     .unwrap();
@@ -1957,6 +1957,21 @@ fn vue_runtime_calls_distinguish_type_modifiers_from_exported_names() {
     let named = "import {users as load}";
     for (import, barrel, allowed) in [
         (named, value, true),
+        (
+            "import load",
+            "export {listUser as default} from './api'",
+            true,
+        ),
+        (
+            "import /* only */ type load",
+            "export {listUser as default} from './api'",
+            false,
+        ),
+        (
+            "import {users as load}",
+            "export {type /* only */ listUser as users} from './api'",
+            false,
+        ),
         ("import type\r\n{users as load}", value, false),
         ("import {type/* only */ users as load}", value, false),
         (
@@ -1971,7 +1986,7 @@ fn vue_runtime_calls_distinguish_type_modifiers_from_exported_names() {
         ),
     ] {
         let text = format!(
-            "<script setup lang='ts'>\r\n{import} from '@/index';\r\n/*😀*/ load('bad');\r\n</script>"
+            "<script setup lang='ts'>\r\n{import} from '@/index';\r\n/*😀*/ load('bad');\r\nconst user = load(1);\r\nuser.na;\r\n</script>"
         );
         rt.apply(&[save("User.vue", &text), save("src/index.ts", barrel)])
             .unwrap();
@@ -1993,7 +2008,11 @@ fn vue_runtime_calls_distinguish_type_modifiers_from_exported_names() {
         let hover = ask(Action::Hover(pos("load(")));
         let help = ask(Action::SignatureHelp(pos("'bad'")));
         let diagnostics = ask(Action::Diagnostics(Scope::File));
-        for page in [&hover, &help, &diagnostics] {
+        let completion = ask(Action::Completion {
+            position: pos(";\r\n</script>"),
+            trigger: None,
+        });
+        for page in [&hover, &help, &diagnostics, &completion] {
             assert_eq!(page.status, Status::Partial);
             assert_eq!(
                 page.items.len(),
@@ -2003,6 +2022,9 @@ fn vue_runtime_calls_distinguish_type_modifiers_from_exported_names() {
             );
         }
         if allowed {
+            assert!(
+                matches!(&completion.items[0],Entry::Completion{label,replace,..} if label=="name" && replace.expected=="na")
+            );
             assert!(
                 matches!(&hover.items[0],Entry::Hover{declaration,source,..} if declaration.start.character==7 && source.document.uri.ends_with("/src/api.ts"))
             );
