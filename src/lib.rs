@@ -341,8 +341,12 @@ impl Project {
         }
         needed
     }
-    fn modules(&self, path: &str, spec: &str, types: bool) -> Vec<String> {
-        self.candidates(path, spec, types, None)
+    fn modules(&self, path: &str, spec: &str, types: bool, trace: &mut Resolution) -> Vec<String> {
+        let modules = self.candidates(path, spec, types, None);
+        // A surviving symbol cannot establish which module the import bound.
+        trace.ambiguous_module |= modules.len() > 1;
+        trace.incomplete |= modules.len() != 1;
+        modules
     }
     fn workspace_dir(&self, dir: &str) -> bool {
         self.patterns.iter().any(|p| {
@@ -573,8 +577,7 @@ impl Project {
         }
         if local {
             if let Some((spec, target)) = f.imports.get(name) {
-                let modules = self.modules(path, spec, f.type_imports.contains(name));
-                trace.incomplete |= modules.is_empty();
+                let modules = self.modules(path, spec, f.type_imports.contains(name), trace);
                 for m in modules {
                     out.extend(self.resolve(&m, target, false, trace))
                 }
@@ -583,16 +586,14 @@ impl Project {
             if src.is_empty() {
                 out.extend(self.resolve(path, target, true, trace))
             } else {
-                let modules = self.modules(path, src, false);
-                trace.incomplete |= modules.is_empty();
+                let modules = self.modules(path, src, false, trace);
                 for m in modules {
                     out.extend(self.resolve(&m, target, false, trace))
                 }
             }
         } else if out.is_empty() && name != "default" {
             for spec in &f.stars {
-                let modules = self.modules(path, spec, false);
-                trace.incomplete |= modules.is_empty();
+                let modules = self.modules(path, spec, false, trace);
                 for m in modules {
                     out.extend(self.resolve(&m, name, false, trace))
                 }
@@ -682,6 +683,7 @@ pub use provider::{RoutePage, WebAnalysis, WebProvider, create_provider};
 
 #[derive(Default)]
 struct Resolution {
+    ambiguous_module: bool,
     seen: BTreeSet<(String, String, bool)>,
     incomplete: bool,
 }

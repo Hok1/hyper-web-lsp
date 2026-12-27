@@ -150,6 +150,9 @@ impl Project {
                     return fail("error");
                 };
                 items = self.definition_with_trace(path, line as usize, col as usize, &mut trace);
+                if trace.ambiguous_module && q["operation"] != "definition" {
+                    items.clear();
+                }
                 if matches!(
                     q["operation"].as_str(),
                     Some("implementation" | "typeDefinition" | "hover")
@@ -288,6 +291,14 @@ impl Project {
         }
         if count > end {
             result["nextCursor"] = json!(format!("{prefix}{end}"))
+        }
+        if trace.ambiguous_module {
+            for item in &mut items {
+                item["confidence"] = json!("inferred");
+            }
+            result["status"] = json!("partial");
+            result["complete"] = json!(false);
+            result["reason"] = json!("ambiguous module on query path");
         }
         let gap = match q["operation"].as_str() {
             Some("workspaceSymbol" | "references" | "routes" | "implementation") => {
