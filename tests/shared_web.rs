@@ -164,6 +164,9 @@ fn vue_template_and_js_routes() {
     assert_eq!(next.items.len(), 51);
     assert_eq!(next.items[0].path, "/api/201");
     assert_eq!(next.items[50].path, "/api/251");
+    // The independent route source is first needed by the route query.
+    assert_eq!(web.parses(), count + 1);
+    let count = web.parses();
     let generation = || h.revision();
     let v = Hosted::new(&h, "A", &generation, Some(&p));
     let result = v.structure(&v.query("s", doc, None, 50), &c);
@@ -1957,12 +1960,26 @@ fn first_references_defer_unrelated_facts_but_follow_renames_and_stars() {
         "export {listUser as users} from './api'",
         "import {listUser as fn} from './api';export {fn as users}",
     ];
-    for (barrel, pressure) in cases.into_iter().map(|s| (s, false)).chain([("", true)]) {
+    for (barrel, pressure, resident) in cases
+        .into_iter()
+        .flat_map(|s| [(s, false, true), (s, false, false)])
+        .chain([("", true, false)])
+    {
         let rt = Runtime::new("W", ROOT, Arc::new(Budget::new(550_000))).unwrap();
         let web = WebAnalysis::install(&rt, ROOT, 50_000).unwrap();
-        let p = web
-            .provider_with_files(rt.session("A").unwrap(), Arc::new(Disk(barrel, pressure)))
+        let disk = Disk(barrel, pressure);
+        let session = rt.session("A").unwrap();
+        let p = if resident {
+            use shared::WorkspaceFiles;
+            rt.apply(&[URI, API, BARREL, CALLER, OTHER].map(|u| Change::Saved {
+                uri: u.into(),
+                text: disk.read(u).unwrap(),
+            }))
             .unwrap();
+            web.provider(session).unwrap()
+        } else {
+            web.provider_with_files(session, Arc::new(disk)).unwrap()
+        };
         let h = p.attach("W", json!({}), 100_000).unwrap();
         let mut q:Request=serde_json::from_value(json!({"contract":"H1","workspaceId":"W","revision":h.revision(),"requestId":"r","sessionId":"A","operation":"references","includeDeclaration":false,"document":{"uri":URI,"version":1},"position":{"line":1,"character":1},"limit":1})).unwrap();
         let c = Cancellation::default();

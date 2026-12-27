@@ -370,8 +370,10 @@ impl WebProvider {
                 }
                 load(project, path, uri, s, prepared)
             };
-        if manifest
-            && self.shared.is_some()
+        // Both Core session inventories describe the same query domain:
+        // resident saved inputs plus this session's drafts, or a bound manifest.
+        // inventory() already rejects an expired or missing required manifest.
+        if self.shared.is_some()
             && matches!(r.operation, Operation::Definition | Operation::References)
             && r.cursor.is_none()
             && let (Some(doc), Some(pos)) = (&r.document, r.position)
