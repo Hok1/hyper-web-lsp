@@ -230,21 +230,10 @@ impl View<'_> {
         module: &str,
     ) -> std::result::Result<(), Status> {
         let mut stack: Vec<VisitFrame> = Vec::new();
-        let mut skip = None;
         for (n, entering) in crate::named_events(root) {
-            if let Some(id) = skip {
-                if !entering && n.id() == id {
-                    skip = None;
-                }
-                continue;
-            }
             if entering {
                 let parent = stack.last().and_then(|frame| frame.owner);
-                if let Some(frame) = self.enter(n, body, base, parent, module)? {
-                    stack.push(frame);
-                } else {
-                    skip = Some(n.id());
-                }
+                stack.push(self.enter(n, body, base, parent, module)?);
             } else {
                 let VisitFrame { owner, loop_start } = stack.pop().ok_or(Status::Error)?;
                 if n.kind() == "function_declaration"
@@ -270,7 +259,7 @@ impl View<'_> {
         base: usize,
         parent: Option<usize>,
         module: &str,
-    ) -> std::result::Result<Option<VisitFrame>, Status> {
+    ) -> std::result::Result<VisitFrame, Status> {
         if self.cancel.is_some_and(Cancellation::cancelled) {
             return Err(Status::Cancelled);
         }
@@ -471,17 +460,19 @@ impl View<'_> {
                 format!("{name}{}", &body[start..end])
             });
             let parent_id = parent.map(|i| self.rows[i].symbol_id.clone());
-            let key = format!(
-                "{}/{}:{}:{}",
-                parent_id.as_deref().unwrap_or(module),
-                kind,
-                name,
-                signature.as_deref().unwrap_or("")
-            );
-            if key.len() > 4096 {
-                self.gap = true;
-                return Ok(None);
-            }
+            let scope = parent_id.as_deref().unwrap_or(module);
+            let sig = signature.as_deref().unwrap_or("");
+            // Avoid copying an arbitrarily long ancestor chain into each child.
+            // The full signature remains in the declaration. Count compact keys
+            // too, so equal fingerprints cannot merge two rows in this document.
+            let key = if scope.len() + kind.len() + name.len() + sig.len() + 3 > 4096 {
+                use std::hash::{DefaultHasher, Hash, Hasher};
+                let mut hash = DefaultHasher::new();
+                (scope, kind, name, sig).hash(&mut hash);
+                format!("web-long:{:016x}", hash.finish())
+            } else {
+                format!("{scope}/{kind}:{name}:{sig}")
+            };
             let count = self.counts.entry(key.clone()).or_default();
             *count += 1;
             let symbol_id = format!("{key}#{count}");
@@ -651,7 +642,7 @@ impl View<'_> {
         {
             self.loop_bindings.push(left.byte_range());
         }
-        Ok(Some(VisitFrame { owner, loop_start }))
+        Ok(VisitFrame { owner, loop_start })
     }
 }
 
