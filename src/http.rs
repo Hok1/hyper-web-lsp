@@ -1,6 +1,6 @@
 use super::*;
 
-// Necessary condition only. Keep in sync with the exact callee spellings in call().
+// Necessary condition only. Include direct client names and recognized import sources.
 // Accept comments, optional chaining, generics, template expressions and broken syntax.
 // A longer identifier such as requestAnimationFrame cannot be an exact callee.
 pub(super) fn may_call(s: &str) -> bool {
@@ -94,19 +94,223 @@ fn literal(n: Node, s: &str) -> Option<String> {
     }
     Some(out)
 }
-pub(super) fn call(f: &mut File, n: Node, s: &str, base: usize) -> Option<()> {
-    let fun = &s[n.child_by_field_name("function")?.byte_range()];
+// Script-local evidence only. Keep call nodes until the declaration walk has
+// also seen later lexical declarations and hoisted var bindings.
+#[derive(Default)]
+pub(super) struct Clients<'s, 'tree> {
+    imports: BTreeMap<&'s str, Option<&'static str>>,
+    blocked: BTreeMap<&'s str, Vec<std::ops::Range<usize>>>,
+    pending: Vec<Node<'tree>>,
+}
+
+impl<'s, 'tree> Clients<'s, 'tree> {
+    pub(super) fn new(
+        root: Node<'tree>,
+        s: &'s str,
+        cancel: Option<&hyper_lsp_core::Cancellation>,
+    ) -> Option<Self> {
+        if root.kind() != "program" || !may_call(s) {
+            return None;
+        }
+        let mut clients = Self::default();
+        for stmt in root
+            .named_children(&mut root.walk())
+            .filter(|n| n.kind() == "import_statement")
+        {
+            if cancel.is_some_and(hyper_lsp_core::Cancellation::cancelled) {
+                return None;
+            }
+            let Some(source) = stmt.child_by_field_name("source") else {
+                continue;
+            };
+            let client = match s[source.byte_range()].trim_matches(['\'', '"']) {
+                "axios" => Some("axios"),
+                "@/utils/request" | "@/utils/request.js" => Some("request"),
+                _ => None,
+            };
+            let type_only = stmt.children(&mut stmt.walk()).any(|n| n.kind() == "type");
+            for (part, entering) in named_events(stmt) {
+                if !entering {
+                    continue;
+                }
+                let (id, default) = match part.kind() {
+                    "identifier" if part.parent().is_some_and(|n| n.kind() == "import_clause") => {
+                        (part, true)
+                    }
+                    "import_specifier" => {
+                        let Some(name) = part.child_by_field_name("name") else {
+                            continue;
+                        };
+                        (
+                            part.child_by_field_name("alias").unwrap_or(name),
+                            &s[name.byte_range()] == "default"
+                                && !part.children(&mut part.walk()).any(|n| n.kind() == "type"),
+                        )
+                    }
+                    "namespace_import" => {
+                        let Some(name) = part.named_child(0) else {
+                            continue;
+                        };
+                        (name, false)
+                    }
+                    _ => continue,
+                };
+                let local = &s[id.byte_range()];
+                let binding = client.filter(|_| default && !type_only);
+                clients
+                    .imports
+                    .entry(local)
+                    .and_modify(|v| *v = None)
+                    .or_insert(binding);
+            }
+        }
+        Some(clients)
+    }
+
+    fn client(&self, name: &str) -> Option<&'static str> {
+        self.imports.get(name).copied().unwrap_or(match name {
+            "fetch" => Some("fetch"),
+            "request" => Some("request"),
+            "axios" => Some("axios"),
+            _ => None,
+        })
+    }
+
+    pub(super) fn observe(&mut self, n: Node<'tree>, s: &'s str) {
+        if n.kind() == "call_expression" {
+            if let Some(fun) = n.child_by_field_name("function")
+                && self
+                    .client(s[fun.byte_range()].split('.').next().unwrap_or(""))
+                    .is_some()
+            {
+                self.pending.push(n);
+            }
+            return;
+        }
+        let mut hoist = false;
+        let pattern = match n.kind() {
+            "variable_declarator" => {
+                hoist = n
+                    .parent()
+                    .is_some_and(|p| p.kind() == "variable_declaration");
+                n.child_by_field_name("name")
+            }
+            "class_declaration" | "function_declaration" | "generator_function_declaration" => {
+                n.child_by_field_name("name")
+            }
+            "required_parameter" | "optional_parameter" => n.child_by_field_name("pattern"),
+            "arrow_function" | "catch_clause" => n.child_by_field_name("parameter"),
+            "function_expression" | "generator_function" | "class" => n.child_by_field_name("name"),
+            "for_in_statement" if n.child_by_field_name("kind").is_some() => {
+                hoist = n
+                    .child_by_field_name("kind")
+                    .is_some_and(|k| k.kind() == "var");
+                n.child_by_field_name("left")
+            }
+            _ => None,
+        };
+        let Some(pattern) = pattern else { return };
+        for (binding, entering) in named_events(pattern) {
+            if !entering
+                || !matches!(
+                    binding.kind(),
+                    "identifier" | "shorthand_property_identifier_pattern" | "type_identifier"
+                )
+            {
+                continue;
+            }
+            let word = &s[binding.byte_range()];
+            if self.client(word).is_none() {
+                continue;
+            }
+            let mut scope = n;
+            if matches!(
+                n.kind(),
+                "function_declaration" | "generator_function_declaration" | "class_declaration"
+            ) {
+                scope = n.parent().unwrap_or(n);
+            }
+            while !matches!(
+                scope.kind(),
+                "program"
+                    | "function_declaration"
+                    | "function_expression"
+                    | "arrow_function"
+                    | "method_definition"
+                    | "generator_function"
+                    | "generator_function_declaration"
+            ) && (hoist
+                || !matches!(
+                    scope.kind(),
+                    "statement_block"
+                        | "for_in_statement"
+                        | "for_statement"
+                        | "catch_clause"
+                        | "class"
+                        | "switch_body"
+                ))
+            {
+                let Some(p) = scope.parent() else { break };
+                scope = p;
+            }
+            self.blocked
+                .entry(word)
+                .or_default()
+                .push(scope.byte_range());
+        }
+    }
+
+    pub(super) fn finish(
+        mut self,
+        f: &mut File,
+        s: &str,
+        base: usize,
+        cancel: Option<&hyper_lsp_core::Cancellation>,
+    ) {
+        // Calls are in source order. Remove expired scopes once, including
+        // for files with many separate handlers shadowing the same identifier.
+        for ranges in self.blocked.values_mut() {
+            ranges.sort_unstable_by_key(|r| std::cmp::Reverse(r.start));
+        }
+        for &n in &self.pending {
+            if cancel.is_some_and(hyper_lsp_core::Cancellation::cancelled) {
+                return;
+            }
+            let Some(fun) = n.child_by_field_name("function") else {
+                continue;
+            };
+            let raw = &s[fun.byte_range()];
+            let (name, verb) = raw
+                .split_once('.')
+                .map_or((raw, None), |(k, v)| (k, Some(v)));
+            if let Some(ranges) = self.blocked.get_mut(name) {
+                while ranges.last().is_some_and(|r| r.end <= n.start_byte()) {
+                    ranges.pop();
+                }
+                if ranges.last().is_some_and(|r| r.contains(&n.start_byte())) {
+                    continue;
+                }
+            }
+            if let Some(client) = self.client(name) {
+                call(f, n, s, base, client, verb);
+            }
+        }
+    }
+}
+fn call(f: &mut File, n: Node, s: &str, base: usize, fun: &str, verb: Option<&str>) -> Option<()> {
     let args = n.child_by_field_name("arguments")?;
     let mut walk = args.walk();
     let mut values = args
         .named_children(&mut walk)
         .filter(|n| n.kind() != "comment");
     let mut arg = values.next()?;
-    let mut method = match fun {
-        "fetch" => "GET".into(),
-        "request" | "axios" => "ANY".into(),
-        "axios.get" | "axios.post" | "axios.put" | "axios.delete" | "axios.patch"
-        | "axios.head" | "axios.options" => fun[6..].to_ascii_uppercase(),
+    let mut method = match (fun, verb) {
+        ("fetch", None) => "GET".into(),
+        ("request" | "axios", None) => "ANY".into(),
+        (
+            "axios",
+            Some(value @ ("get" | "post" | "put" | "delete" | "patch" | "head" | "options")),
+        ) => value.to_ascii_uppercase(),
         _ => return None,
     };
     let mut certain = true;
