@@ -448,3 +448,44 @@ request({url, method:'post'});
         ])
     );
 }
+
+#[test]
+fn route_literals_preserve_utf16_spans_and_never_use_numeric_token_spelling_as_a_url() {
+    let mut p = Project::default();
+    let text = r#"/*😀*/ fetch(`https://example.invalid/api/${0x2a}?x=1#tab`);
+fetch('/api/' /* comment */ + ('users' + '/list'));
+fetch(`/api/${1_024}`);
+fetch(`/api/${9007199254740993}`);
+fetch(`/api/${1+2}`);
+fetch(`/api/${1e2}`);
+fetch(`/api/${/*comment*/42}`);"#;
+    p.put("a.ts", text);
+    let result = p.query(&request("routes"), false);
+    let rows = result["items"].as_array().unwrap();
+    assert_eq!(rows.len(), 7);
+    assert_eq!(rows[0]["path"], "https://example.invalid/api/42?x=1#tab");
+    assert_eq!(rows[0]["confidence"], "exact");
+    let line = text.lines().next().unwrap();
+    let first = line.find('`').unwrap() + 1;
+    let last = line.rfind('`').unwrap();
+    assert_eq!(
+        rows[0]["range"]["start"]["character"],
+        line[..first].encode_utf16().count()
+    );
+    assert_eq!(
+        rows[0]["range"]["end"]["character"],
+        line[..last].encode_utf16().count()
+    );
+    assert_eq!(rows[1]["path"], "/api/users/list");
+    assert_eq!(rows[2]["path"], "/api/1024");
+    for row in &rows[3..6] {
+        assert_eq!(row["confidence"], "inferred");
+    }
+    assert_eq!(rows[6]["path"], "/api/42");
+    assert_eq!(result["status"], "partial");
+    let mut q = request("routes");
+    q["query"] = json!("/api/42");
+    let filtered = p.query(&q, false);
+    assert_eq!(filtered["items"].as_array().unwrap().len(), 2);
+    assert_eq!(filtered["complete"], true);
+}
