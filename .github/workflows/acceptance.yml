@@ -13,7 +13,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
-          ref: 1aef86d3c9f3d57a7f231dfd24c0ad8581403b15
+          ref: 918823710778baf3061e6ea0ad00c8417fc098f7
           path: web
           persist-credentials: false
       - uses: actions/checkout@v4
@@ -31,7 +31,7 @@ jobs:
         id: inputs
         shell: pwsh
         run: |
-          if ((git -C web rev-parse HEAD) -ne '1aef86d3c9f3d57a7f231dfd24c0ad8581403b15' -or (git -C frontend rev-parse HEAD) -ne '2bdbc4b845194759001237fe0a0472509a057e52') { throw 'checkout' }
+          if ((git -C web rev-parse HEAD) -ne '918823710778baf3061e6ea0ad00c8417fc098f7' -or (git -C frontend rev-parse HEAD) -ne '2bdbc4b845194759001237fe0a0472509a057e52') { throw 'checkout' }
           $src=git -C frontend -c core.quotePath=false ls-files -- '*.js' '*.vue' '*.ts' '*.tsx' '*.jsx'
           if ($src.Count -ne 165 -or @($src -match '\.js$').Count -ne 69 -or @($src -match '\.vue$').Count -ne 96) {throw 'unexpected inventory'}
           ($src + 'package.json') | Set-Content inputs.txt -Encoding utf8NoBOM
