@@ -1,0 +1,58 @@
+name: Manifest AB
+on:
+  push:
+    branches: [bench/manifest-cost]
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 53fd2bcfdd766b14f5884b06e8ee11b35dba6922
+          path: old
+          persist-credentials: false
+      - shell: pwsh
+        run: |
+          cargo fetch --locked
+          foreach($d in '.', 'old'){
+            $meter=(Resolve-Path meter.py).Path
+            Push-Location $d
+            python $meter
+            if($LASTEXITCODE){throw 'instrument'}
+            Pop-Location
+            Copy-Item page_bench.rs "$d/examples/page_bench.rs"
+            cargo build --release --manifest-path "$d/Cargo.toml" --offline --locked --features persistent --example page_bench
+            if($LASTEXITCODE){throw 'build'}
+          }
+          foreach($round in 1..5){
+            $order=if($round%2){@("baseline","candidate")}else{@("candidate","baseline")}
+            foreach ($mode in 'refs','fixture'){
+              foreach($variant in $order){
+                $path=if($variant -eq 'baseline'){'old/target/release/examples/page_bench.exe'}else{'target/release/examples/page_bench.exe'}
+                $pi=[Diagnostics.ProcessStartInfo]::new((Resolve-Path $path).Path)
+                $pi.UseShellExecute=$false
+                $pi.RedirectStandardOutput=$true
+                $pi.RedirectStandardInput=$true
+                $pi.ArgumentList.Add($mode)
+                $p=[Diagnostics.Process]::Start($pi)
+                $line=$p.StandardOutput.ReadLine()
+                if (!$line){throw 'probe'}
+                $p.Refresh()
+                $peak=$p.PeakWorkingSet64
+                $p.StandardInput.Close()
+                $p.WaitForExit()
+                if($p.ExitCode){throw 'exit'}
+                $r=ConvertFrom-Json -AsHashtable $line
+                $r.round=$round
+                $r.variant=$variant
+                $r.ws=$peak
+                Write-Host ('PAGE_AB '+($r|ConvertTo-Json -Depth 6 -Compress))
+                $p.Dispose()
+              }
+            }
+          }
