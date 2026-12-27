@@ -42,6 +42,38 @@ fn binding(name: &str) -> bool {
 }
 
 impl View<'_> {
+    // Walk the parser's source-ordered spans in place. Template substitutions
+    // can contain references, so keep interpolated templates in the scan.
+    fn binding_words<'a>(
+        &'a self,
+        text: &'a str,
+        span: std::ops::Range<usize>,
+    ) -> impl Iterator<Item = &'a str> {
+        let mut next = span.start;
+        self.literals
+            .iter()
+            .copied()
+            .chain(std::iter::once((span.end, span.end)))
+            .filter_map(move |(a, b)| {
+                if a < next || b > span.end {
+                    return None;
+                }
+                let literal = text.get(a..b)?;
+                if a != span.end
+                    && !(literal.starts_with("//")
+                        || literal.starts_with("/*")
+                        || literal.starts_with(['\'', '"'])
+                        || (literal.starts_with('`') && !literal.contains("${")))
+                {
+                    return None;
+                }
+                let code = text.get(next..a)?;
+                next = b;
+                Some(code)
+            })
+            .flat_map(|code| code.split(|ch: char| !ch.is_alphanumeric() && ch != '_' && ch != '$'))
+    }
+
     pub(in crate::provider) fn import_site(
         &self,
         uri: &str,
@@ -69,8 +101,8 @@ impl View<'_> {
         }
         // An occurrence elsewhere may be a parameter, destructuring
         // binding or another declaration invisible to top-level rows.
-        if script
-            .split(|ch: char| !ch.is_alphanumeric() && ch != '_' && ch != '$')
+        if self
+            .binding_words(text, *base..*tail)
             .filter(|word| *word == prefix)
             .nth(1)
             .is_some()
@@ -231,6 +263,7 @@ impl Site {
     #[allow(clippy::too_many_arguments)]
     pub(in crate::provider) fn suggestions(
         self,
+        view: &View,
         text: &str,
         from: &str,
         others: &BTreeMap<String, (Document, View)>,
@@ -302,7 +335,7 @@ impl Site {
 
         // Reject even later hoisted or destructured names, without
         // scanning the whole document again per completion.
-        for word in text.split(|ch: char| !ch.is_alphanumeric() && ch != '_' && ch != '$') {
+        for word in view.binding_words(text, 0..text.len()) {
             if c.cancelled() {
                 return;
             }
