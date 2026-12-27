@@ -1749,3 +1749,74 @@ fn vue_auto_import_proof_is_snapshot_local() {
         assert!(ask().items.is_empty());
     }
 }
+
+#[test]
+fn vue_member_and_argument_checks_use_the_same_most_specific_mapping() {
+    let root = "file:///fixture/";
+    let body = "<template>😀 {{ user.na }}</template>\r\n<script setup lang='ts'>\r\nimport {User, load} from '@/api/users';\r\nconst user:User=model;\r\nload('bad');\r\n</script>";
+    for (key, target, found) in [
+        ("@/api/*", "services/*", true),
+        ("@/api/users", "services/users", true),
+        ("@/api/*", "missing/*", false),
+        ("@/api/users", "missing/users", false),
+    ] {
+        let cfg =
+            serde_json::json!({"compilerOptions":{"paths":{"@/*":["legacy/*"],(key):[target]}}})
+                .to_string();
+        let files = [
+            ("app/tsconfig.json", cfg.as_str()),
+            ("app/Profile.vue", body),
+            (
+                "app/legacy/api/users.ts",
+                "export interface User { nasty:boolean } export function load(n:string):void{}",
+            ),
+            (
+                "app/services/users.ts",
+                "export interface User { name:string } export function load(n:number):void{}",
+            ),
+        ]
+        .into_iter()
+        .map(|(k, v)| (format!("{root}{k}"), v.into()))
+        .collect();
+        let p = create_provider(
+            Arc::new(MemoryHost::new(root, 4_000_000, 7, files)),
+            serde_json::json!({"rootUri":root}),
+        );
+        let h = p.attach("W", serde_json::json!({}), 1_000_000).unwrap();
+        let e = Editor::new(&h, "S", &|| 1, Some(&p));
+        let ask = |action| {
+            e.run(
+                e.query(
+                    "map",
+                    Some(Document {
+                        uri: format!("{root}app/Profile.vue"),
+                        version: 1,
+                    }),
+                    action,
+                    10,
+                ),
+                &Cancellation::default(),
+            )
+        };
+        let at = position(body, body.find("user.na").unwrap() + 7).unwrap();
+        let completion = ask(Action::Completion {
+            position: at,
+            trigger: None,
+        });
+        let diagnostics = ask(Action::Diagnostics(Scope::File));
+        assert_eq!(diagnostics.status, Status::Partial);
+        if found {
+            assert!(
+                matches!(&completion.items[..],[Entry::Completion{label,replace,..}] if label=="name"&&replace.range.end==at),
+                "{key}: {:?}",
+                completion.items
+            );
+            assert!(
+                matches!(&diagnostics.items[..],[Entry::Diagnostic{rule,location,..}] if rule=="web.incompatible-argument"&&location.range.start==position(body,body.find("'bad'").unwrap()).unwrap())
+            );
+        } else {
+            assert_eq!(completion.status, Status::Partial);
+            assert!(completion.items.is_empty() && diagnostics.items.is_empty());
+        }
+    }
+}
