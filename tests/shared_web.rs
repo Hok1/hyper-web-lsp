@@ -1829,7 +1829,7 @@ fn manifest_navigation_reads_each_source_once_and_rejects_lost_authority() {
 }
 
 #[test]
-fn manifest_definition_does_not_materialize_unrelated_modules() {
+fn shared_definition_does_not_materialize_unrelated_modules() {
     const PAGE: &str = "file:///fixture/src/views/system/user/index.vue";
     const API: &str = "file:///fixture/src/api/system/user.js";
     const OTHER: &str = "file:///fixture/src/other.ts";
@@ -1866,45 +1866,59 @@ fn manifest_definition_does_not_materialize_unrelated_modules() {
         }
     }
     for case in [Case::Direct, Case::Barrel, Case::Ambiguous, Case::Denied] {
-        let rt = Runtime::new("W", ROOT, Arc::new(Budget::new(16_000_000))).unwrap();
-        let web = WebAnalysis::install(&rt, ROOT, 2_000_000).unwrap();
-        let p = web
-            .provider_with_files(rt.session("A").unwrap(), Arc::new(Disk(case)))
-            .unwrap();
-        let h = p.attach("W", json!({}), 1_000_000).unwrap();
-        let mut q:Request=serde_json::from_value(json!({"contract":"H1","workspaceId":"W","revision":h.revision(),"requestId":"def","sessionId":"A","operation":"definition","document":{"uri":PAGE,"version":1},"position":{"line":247,"character":4}})).unwrap();
-        q.limit = Some(1);
-        let page = collect(&p, &h, &q, &Cancellation::default());
-        if matches!(case, Case::Denied) {
-            assert!(!page.complete && page.items.is_empty());
-            continue;
+        for resident in [true, false] {
+            if resident && matches!(case, Case::Denied) {
+                continue;
+            }
+            let rt = Runtime::new("W", ROOT, Arc::new(Budget::new(16_000_000))).unwrap();
+            let web = WebAnalysis::install(&rt, ROOT, 2_000_000).unwrap();
+            let disk = Disk(case);
+            let session = rt.session("A").unwrap();
+            let p = if resident {
+                use shared::WorkspaceFiles;
+                rt.apply(&[API, OTHER, PAGE, CONFIG].map(|u| Change::Saved {
+                    uri: u.into(),
+                    text: disk.read(u).unwrap(),
+                }))
+                .unwrap();
+                web.provider(session).unwrap()
+            } else {
+                web.provider_with_files(session, Arc::new(disk)).unwrap()
+            };
+            let h = p.attach("W", json!({}), 1_000_000).unwrap();
+            let mut q:Request=serde_json::from_value(json!({"contract":"H1","workspaceId":"W","revision":h.revision(),"requestId":"def","sessionId":"A","operation":"definition","document":{"uri":PAGE,"version":1},"position":{"line":247,"character":4}})).unwrap();
+            q.limit = Some(1);
+            let page = collect(&p, &h, &q, &Cancellation::default());
+            if matches!(case, Case::Denied) {
+                assert!(!page.complete && page.items.is_empty());
+                continue;
+            }
+            if matches!(case, Case::Ambiguous) {
+                assert_eq!(page.status, Status::Partial);
+                assert!(page.direct(&q).is_none());
+                assert_eq!(page.items[0].uri, API);
+                q.cursor = Some(page.next_cursor.unwrap());
+                let next = collect(&p, &h, &q, &Cancellation::default());
+                assert_eq!(next.status, Status::Partial);
+                assert!(next.next_cursor.is_none());
+                assert_eq!(next.items[0].uri, OTHER);
+                continue;
+            }
+            let barrel = matches!(case, Case::Barrel);
+            assert_eq!(
+                page.direct(&q).unwrap().uri,
+                if barrel { OTHER } else { API }
+            );
+            let before = web.parses();
+            assert!(symbols(&p, &h, "A").items.iter().any(|x| x.uri == OTHER));
+            assert_eq!(
+                web.parses() - before,
+                usize::from(!barrel),
+                "unrelated module must remain deferred until workspace search"
+            );
         }
-        if matches!(case, Case::Ambiguous) {
-            assert_eq!(page.status, Status::Partial);
-            assert!(page.direct(&q).is_none());
-            assert_eq!(page.items[0].uri, API);
-            q.cursor = Some(page.next_cursor.unwrap());
-            let next = collect(&p, &h, &q, &Cancellation::default());
-            assert_eq!(next.status, Status::Partial);
-            assert!(next.next_cursor.is_none());
-            assert_eq!(next.items[0].uri, OTHER);
-            continue;
-        }
-        let barrel = matches!(case, Case::Barrel);
-        assert_eq!(
-            page.direct(&q).unwrap().uri,
-            if barrel { OTHER } else { API }
-        );
-        let before = web.parses();
-        assert!(symbols(&p, &h, "A").items.iter().any(|x| x.uri == OTHER));
-        assert_eq!(
-            web.parses() - before,
-            usize::from(!barrel),
-            "unrelated module must remain deferred until workspace search"
-        );
     }
 }
-
 #[test]
 fn first_references_defer_unrelated_facts_but_follow_renames_and_stars() {
     const API: &str = "file:///fixture/api.ts";
