@@ -1103,6 +1103,16 @@ fn project_format_preserves_multiline_literals_and_uses_nearest_data_config() {
         assert_eq!(apply_edits(trailing, edits).unwrap(), want);
         assert!(format(want, config).items.is_empty());
     }
+    // The program and a standalone top-level block both see the CRLF.
+    let block = "init();\r\n  {\r\nconsume();\r\n}";
+    let tabs = r#"{"useTabs":true,"endOfLine":"lf"}"#;
+    let page = format(block, tabs);
+    let [Entry::Format { edits, .. }] = &page.items[..] else {
+        panic!("missing bare block edits: {:?}", page.status)
+    };
+    let fixed = apply_edits(block, edits).unwrap();
+    assert_eq!(fixed, "init();\n{\n\tconsume();\n}");
+    assert!(format(&fixed, tabs).items.is_empty());
     let tight = "import {one, two} from 'pkg';";
     let boundary = r#"{"bracketSpacing":true,"printWidth":29,"endOfLine":"lf"}"#;
     let page = format(tight, boundary);
@@ -1874,5 +1884,48 @@ fn vue_quickfix_belongs_to_the_diagnosed_session_and_generation() {
     assert!(
         query("A", 2, fix()).items.is_empty(),
         "new generation accepted an old fix"
+    );
+}
+
+#[test]
+fn vue_format_aligns_standalone_braces_once_without_touching_literal_lines() {
+    let text = concat!(
+        "<template>😀 {{ value }}</template>\r\n<script setup lang='ts'>\r\n",
+        "function show()\r\n    {\r\n{\r\n",
+        "const value = `😀\r\n{ keep }\r\n`;\r\n",
+        "/* {\r\n} keep */\r\nreturn value;\r\n}\r\n}\r\n",
+        "</script>\r\n<style>.x { color: red }</style>"
+    );
+    let expected = text
+        .replace("    {\r\n{\r\nconst", "{\r\n  {\r\n    const")
+        .replace("/* {", "    /* {")
+        .replace("return value;\r\n}", "    return value;\r\n  }");
+    let format = |src: &str, selection| {
+        run(
+            src,
+            Action::Format {
+                selection,
+                newline: "\r\n".into(),
+                style: "default".into(),
+            },
+        )
+    };
+    let page = format(text, None);
+    assert_eq!(page.status, Status::Partial);
+    let [Entry::Format { edits, .. }] = &page.items[..] else {
+        panic!("missing edits")
+    };
+    let output = apply_edits(text, edits).unwrap();
+    assert_eq!(output, expected);
+    assert!(format(&output, None).items.is_empty());
+    let start = position(text, text.find("\r\n{\r\nconst").unwrap() + 2).unwrap();
+    let end = position(text, text.find("const value").unwrap()).unwrap();
+    let selected = format(text, Some(Range { start, end }));
+    let [Entry::Format { edits, .. }] = &selected.items[..] else {
+        panic!("missing selected edits")
+    };
+    assert_eq!(
+        apply_edits(text, edits).unwrap(),
+        text.replace("\r\n{\r\nconst", "\r\n  {\r\nconst")
     );
 }

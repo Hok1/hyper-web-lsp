@@ -256,6 +256,7 @@ pub(super) fn edits(
         None
     };
     let mut patches = Vec::new();
+    let mut opening_braces = std::collections::BTreeMap::new();
     let mut wrapped_until = 0;
     for hint in hints {
         if c.cancelled() {
@@ -350,17 +351,20 @@ pub(super) fn edits(
                 };
                 // A line selection can own the preceding newline without
                 // owning any of this line, even when its indent is empty.
-                if let Some((start, end)) = bounds {
-                    if start <= from && a <= end && &text[from..a] != newline {
-                        patches.push((from, a, newline.to_owned()));
-                    }
-                    if a >= end || a < start || b > end {
-                        continue;
-                    }
-                    (a, b, unit.repeat(d))
-                } else {
-                    (from, b, format!("{newline}{}", unit.repeat(d)))
+                let (start, end) = bounds.unwrap_or((0, text.len()));
+                if start <= from && a <= end && &text[from..a] != newline {
+                    patches.push((from, a, newline.to_owned()));
                 }
+                if a >= end || a < start || b > end {
+                    continue;
+                }
+                if text.as_bytes().get(b) == Some(&b'{') {
+                    // In preorder the block's own delimiter follows any parent
+                    // hint for the same line. Align it with the closing brace.
+                    opening_braces.insert((a, b), d.saturating_sub(1));
+                    continue;
+                }
+                (a, b, unit.repeat(d))
             }
             Hint::Quote(a, b) => {
                 let Some(single) = rules.single_quote else {
@@ -384,7 +388,18 @@ pub(super) fn edits(
             patches.push((a, b, value))
         }
     }
+    for ((a, b), depth) in opening_braces {
+        if c.cancelled() {
+            return Err(Status::Cancelled);
+        }
+        let indent = unit.repeat(depth);
+        if text[a..b] != indent {
+            patches.push((a, b, indent));
+        }
+    }
     patches.sort_by_key(|p| (p.0, p.1));
+    // Program and block hints can both own the newline before a bare block.
+    patches.dedup();
     let mut edits: Vec<Edit> = Vec::new();
     for (a, b, insert) in patches {
         let range = Range {
