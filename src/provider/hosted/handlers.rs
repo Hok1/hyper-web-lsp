@@ -55,6 +55,9 @@ impl View<'_> {
         ) else {
             return Ok(());
         };
+        if self.plain_parameters.binary_search(&index).is_ok() && !self.gap {
+            self.parameter_members(params, block, body, base, index, loop_start)?;
+        }
         if self.imports.imports.is_empty() {
             return Ok(());
         }
@@ -98,5 +101,101 @@ impl View<'_> {
             }
         }
         Ok(())
+    }
+
+    // Record the parameter slot, not the result of resolving a dependency.
+    // This lets a saved handler reuse its facts after a barrel changes.
+    fn parameter_members(
+        &mut self,
+        params: Node,
+        block: Node,
+        body: &str,
+        base: usize,
+        index: usize,
+        loop_start: usize,
+    ) -> std::result::Result<(), Status> {
+        let mut bindings = BTreeMap::new();
+        for (slot, p) in params.named_children(&mut params.walk()).enumerate() {
+            let Some(id) = p.child_by_field_name("pattern") else {
+                return Ok(());
+            };
+            let name = &body[id.byte_range()];
+            if bindings.insert(name, slot).is_some() {
+                return Ok(());
+            }
+        }
+        if bindings.is_empty() {
+            return Ok(());
+        }
+        let locals = self.rows[index + 1..]
+            .iter()
+            .map(|r| r.name.as_str())
+            .chain(
+                self.loop_bindings[loop_start..]
+                    .iter()
+                    .map(|r| &body[r.clone()]),
+            );
+        for pattern in locals {
+            if pattern.contains('\\') {
+                return Ok(());
+            }
+            for name in pattern.split(|ch: char| !ch.is_alphanumeric() && ch != '_' && ch != '$') {
+                bindings.remove(name);
+            }
+        }
+        if bindings.is_empty() {
+            return Ok(());
+        }
+        // Descend only through expressions that cannot introduce a scope.
+        let mut cursor = block.walk();
+        if !cursor.goto_first_child() {
+            return Ok(());
+        }
+        loop {
+            if self.cancel.is_some_and(Cancellation::cancelled) {
+                return Err(Status::Cancelled);
+            }
+            let node = cursor.node();
+            if node.kind() == "member_expression"
+                && let Some(obj) = node
+                    .child_by_field_name("object")
+                    .filter(|o| o.kind() == "identifier")
+                && let Some(&slot) = bindings.get(&body[obj.byte_range()])
+                && let Some(prop) = node
+                    .child_by_field_name("property")
+                    .filter(|p| p.kind() == "property_identifier")
+            {
+                self.parameter_accesses.push((
+                    base + prop.start_byte(),
+                    base + prop.end_byte(),
+                    index,
+                    slot,
+                ));
+            }
+            if matches!(
+                node.kind(),
+                "lexical_declaration"
+                    | "variable_declaration"
+                    | "variable_declarator"
+                    | "return_statement"
+                    | "expression_statement"
+                    | "binary_expression"
+                    | "parenthesized_expression"
+                    | "call_expression"
+                    | "arguments"
+                    | "await_expression"
+                    | "member_expression"
+                    | "ternary_expression"
+                    | "unary_expression"
+            ) && cursor.goto_first_child()
+            {
+                continue;
+            }
+            while !cursor.goto_next_sibling() {
+                if !cursor.goto_parent() || cursor.node() == block {
+                    return Ok(());
+                }
+            }
+        }
     }
 }

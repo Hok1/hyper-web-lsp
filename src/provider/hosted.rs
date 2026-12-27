@@ -32,6 +32,7 @@ pub(super) struct View<'a> {
     generics: BTreeMap<usize, Vec<String>>,
     pub(super) field_types: BTreeMap<usize, String>,
     accesses: Vec<(usize, usize, String)>,
+    parameter_accesses: Vec<(usize, usize, usize, usize)>,
     pub(super) syntax: Vec<(usize, usize)>,
     pub(super) redundant: Vec<usize>,
     pub(super) mismatches: Vec<(usize, usize, Mismatch, String)>,
@@ -649,6 +650,7 @@ pub(super) fn parse<'a>(
         generics: Default::default(),
         field_types: Default::default(),
         accesses: vec![],
+        parameter_accesses: vec![],
         syntax: vec![],
         redundant: vec![],
         mismatches: Vec::new(),
@@ -1648,6 +1650,42 @@ fn auto_imports(text: &str) -> Option<BTreeMap<String, String>> {
     None
 }
 
+fn plain_interface<'a, 'b>(
+    source: &'a Document,
+    owner: &'a View<'b>,
+    name: &str,
+    project: &crate::Project,
+    modules: &Modules<'a, 'b>,
+    available: &std::collections::BTreeSet<String>,
+) -> Option<Origin<'a, 'b>> {
+    if owner.namespaces.contains_key(name) {
+        return None;
+    }
+    let origin = if let Some((spec, id)) = owner.imports.imports.get(name) {
+        if owner
+            .rows
+            .iter()
+            .any(|r| r.parent_id.is_none() && r.name == name)
+        {
+            return None;
+        }
+        resolve_export(
+            project,
+            modules,
+            available,
+            &project.relative(&source.uri)?,
+            spec,
+            id,
+            true,
+        )?
+    } else {
+        (source, owner, unique_root(owner, name)?)
+    };
+    let (_, target, decl) = origin;
+    let index = target.rows.iter().position(|r| std::ptr::eq(r, decl))?;
+    (decl.kind == "interface" && !target.generics.contains_key(&index)).then_some(origin)
+}
+
 fn vue_ref_type<'a, 'b>(
     obj: &str,
     doc: &'a Document,
@@ -1749,36 +1787,7 @@ fn vue_ref_type<'a, 'b>(
             return None;
         }
     }
-    let interface =
-        |source: &'a Document, owner: &'a View<'b>, name: &str| -> Option<Origin<'a, 'b>> {
-            if owner.namespaces.contains_key(name) {
-                return None;
-            }
-            let origin = if let Some((spec, id)) = owner.imports.imports.get(name) {
-                if owner
-                    .rows
-                    .iter()
-                    .any(|r| r.parent_id.is_none() && r.name == name)
-                {
-                    return None;
-                }
-                resolve_export(
-                    project,
-                    &modules,
-                    available,
-                    &project.relative(&source.uri)?,
-                    spec,
-                    id,
-                    true,
-                )?
-            } else {
-                (source, owner, unique_root(owner, name)?)
-            };
-            let (_, target, decl) = origin;
-            let index = target.rows.iter().position(|r| std::ptr::eq(r, decl))?;
-            (decl.kind == "interface" && !target.generics.contains_key(&index)).then_some(origin)
-        };
-    let (source, owner, ty) = interface(doc, view, state)?;
+    let (source, owner, ty) = plain_interface(doc, view, state, project, &modules, available)?;
     let mut fields = owner
         .rows
         .iter()
@@ -1788,7 +1797,14 @@ fn vue_ref_type<'a, 'b>(
     if fields.next().is_some() {
         return None;
     }
-    let (_, target, result) = interface(source, owner, owner.field_types.get(&idx)?)?;
+    let (_, target, result) = plain_interface(
+        source,
+        owner,
+        owner.field_types.get(&idx)?,
+        project,
+        &modules,
+        available,
+    )?;
     Some((target, result))
 }
 
@@ -1802,6 +1818,28 @@ pub(super) fn members<'a, 'b>(
 ) -> Option<(&'a View<'b>, &'a Declaration)> {
     if view.gap && view.trailing_access != Some(at) {
         return None;
+    }
+    if let Some(&(_, _, function, parameter)) = view
+        .parameter_accesses
+        .iter()
+        .find(|(a, b, ..)| *a <= at && at <= *b)
+    {
+        if view.scripts.len() != 1 || view.gap {
+            return None;
+        }
+        let name = view
+            .rows
+            .get(function)?
+            .parameter_types
+            .as_ref()?
+            .get(parameter)?
+            .as_ref()?;
+        let modules = others
+            .iter()
+            .map(|(key, (d, v))| (key.as_str(), (d, v)))
+            .collect();
+        let (_, owner, ty) = plain_interface(doc, view, name, project, &modules, available)?;
+        return Some((owner, ty));
     }
     let (_, _, obj) = view
         .accesses
