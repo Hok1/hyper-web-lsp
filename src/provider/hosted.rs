@@ -732,7 +732,11 @@ pub(super) fn parse<'a>(
             Error::BudgetExceeded => Status::BudgetExceeded,
             _ => Status::Error,
         })?;
+        if uri.ends_with("/vite.config.js") {
+            view.imports.vite_alias = crate::vite::alias(tree.root_node(), body);
+        }
         if let Some((file, _)) = &mut shared {
+            file.vite_alias.clone_from(&view.imports.vite_alias);
             file.incomplete |= tree.root_node().has_error();
             crate::scan(file, tree.root_node(), body, base, 0);
         }
@@ -910,6 +914,9 @@ impl WebProvider {
             // a barrel already visited during reverse discovery.
             let mut reverse = pending.keys().cloned().collect::<Vec<_>>().into_iter();
             let mut queue = std::collections::VecDeque::from(["tsconfig.json".to_owned()]);
+            if !available.contains("tsconfig.json") && pending.contains_key("vite.config.js") {
+                queue.push_back("vite.config.js".into());
+            }
             if matches!(scope, Search::Members { .. }) {
                 queue.extend(["package.json".to_owned(), "pnpm-workspace.yaml".to_owned()]);
                 queue.extend(
@@ -1023,6 +1030,15 @@ impl WebProvider {
                 } else {
                     let retained = live.len();
                     let parsed = load(&other, data.text.clone(), &mut live)?;
+                    if key == "vite.config.js" && parsed.imports.vite_alias.is_some() {
+                        project.files.insert(
+                            key.clone(),
+                            Arc::new(crate::File {
+                                vite_alias: parsed.imports.vite_alias.clone(),
+                                ..Default::default()
+                            }),
+                        );
+                    }
                     if !required && parsed.heritage.is_empty() {
                         pending.insert(key, other);
                         live.truncate(retained);
