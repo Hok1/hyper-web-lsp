@@ -643,6 +643,165 @@ fn reopened_config_rebinds_without_reusing_old_edges() {
 }
 
 #[test]
+fn ruoyi_user_flow_across_shared_provider_surfaces() {
+    use hyper_lsp_core::editor::{Action, Editor, Entry};
+    const API: &str = "src/api/system/user.js";
+    const VIEW: &str = "src/views/system/user/index.vue";
+    let api = include_str!("fixtures/ruoyi/src/api/system/user.js");
+    let budget = Arc::new(Budget::new(24_000_000));
+    let rt = Runtime::new("W", ROOT, budget.clone()).unwrap();
+    let web = WebAnalysis::install(&rt, ROOT, 2_000_000).unwrap();
+    rt.apply(&[
+        put(
+            "tsconfig.json",
+            include_str!("fixtures/ruoyi/tsconfig.json"),
+        ),
+        put(API, api),
+        put(
+            VIEW,
+            include_str!("fixtures/ruoyi/src/views/system/user/index.vue"),
+        ),
+    ])
+    .unwrap();
+    let (a, h) = connect(&rt, &web, "A");
+    let (b, k) = connect(&rt, &web, "B");
+    let source = format!("{ROOT}{VIEW}");
+    let target = format!("{ROOT}{API}");
+    let c = Cancellation::default();
+    let doc = Document {
+        uri: source.clone(),
+        version: 1,
+    };
+    let site = Position {
+        line: 247,
+        character: 4,
+    };
+    let check = |provider: &hyper_web_lsp::WebProvider,
+                 handle: &Handle,
+                 session: &str,
+                 draft: bool| {
+        let start = std::time::Instant::now();
+        let before = web.parses();
+        let request: Request = serde_json::from_value(json!({
+            "contract":"H1","workspaceId":"W","sessionId":session,"revision":handle.revision(),
+            "requestId":"def","operation":"definition","document":doc,"position":site
+        }))
+        .unwrap();
+        let nav = collect(provider, handle, &request, &c);
+        let hit = nav.direct(&request).expect("unique listUser definition");
+        assert_eq!(hit.uri, target);
+        assert_eq!(hit.name, "listUser");
+        let line = if draft { 5 } else { 4 };
+        assert_eq!(
+            hit.range,
+            Range {
+                start: Position {
+                    line,
+                    character: 16
+                },
+                end: Position {
+                    line,
+                    character: 24
+                }
+            }
+        );
+        let generation = || handle.revision();
+        let editor = Editor::new(handle, session, &generation, Some(provider));
+        let ask = |action| editor.run(editor.query("user", Some(doc.clone()), action, 10), &c);
+        let hover = ask(Action::Hover(site));
+        let [
+            Entry::Hover {
+                source, signature, ..
+            },
+        ] = &hover.items[..]
+        else {
+            panic!("hover: {:?}", hover.status)
+        };
+        assert_eq!(source.document.uri, hit.uri);
+        assert_eq!(source.document.version, if draft { 2 } else { 1 });
+        assert_eq!(source.range, hit.range);
+        assert_eq!(
+            signature,
+            if draft {
+                "listUser(filters)"
+            } else {
+                "listUser(query)"
+            }
+        );
+        let help = ask(Action::SignatureHelp(Position {
+            line: 247,
+            character: 11,
+        }));
+        assert!(
+            matches!(&help.items[..],[Entry::SignatureHelp{signatures,active_parameter:Some(0),..}] if signatures.as_slice()==std::slice::from_ref(signature))
+        );
+        let mut routes = route_request(handle, "/");
+        routes.session_id = session.into();
+        let page = provider.routes_page(handle, &routes, &c).unwrap();
+        assert_eq!(page.status, Status::Partial);
+        assert!(!page.complete && page.next_cursor.is_none());
+        let paths = page
+            .items
+            .iter()
+            .filter(|r| {
+                r.uri == target
+                    && r.method == "GET"
+                    && matches!(r.path.as_str(), "/system/user/list" | "/system/user/edited")
+            })
+            .map(|r| r.path.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            paths,
+            [if draft {
+                "/system/user/edited"
+            } else {
+                "/system/user/list"
+            }]
+        );
+        let delta = web.parses() - before;
+        eprintln!(
+            "ruoyi-flow session={session} draft={draft} parses={delta} elapsed_us={} lease_peak_bytes={} lease_live_bytes={}",
+            start.elapsed().as_micros(),
+            budget.peak(),
+            budget.in_use()
+        );
+        delta
+    };
+    assert!(check(&a, &h, "A", false) > 0);
+    assert_eq!(check(&b, &k, "B", false), 0);
+    let revision = || h.revision();
+    let editor = Editor::new(&h, "A", &revision, Some(&a));
+    let old = editor.query("old", Some(doc.clone()), Action::Hover(site), 10);
+    let edited = format!(
+        "// 😀\r\n{}",
+        api.replacen("listUser(query)", "listUser(filters)", 1)
+            .replacen("params: query", "params: filters", 1)
+            .replacen("/system/user/list", "/system/user/edited", 1)
+    );
+    rt.apply(&[Change::Edit {
+        session: "A".into(),
+        document: Document {
+            uri: target.clone(),
+            version: 2,
+        },
+        text: edited.into(),
+    }])
+    .unwrap();
+    assert_eq!(editor.run(old, &c).status, Status::Stale);
+    assert_eq!(check(&a, &h, "A", true), 1);
+    assert_eq!(check(&b, &k, "B", false), 0);
+    rt.apply(&[Change::Close {
+        session: "A".into(),
+        uri: target.clone(),
+    }])
+    .unwrap();
+    assert_eq!(check(&a, &h, "A", false), 0);
+    a.release(&h, None, "done");
+    b.release(&k, None, "done");
+    assert_eq!(budget.in_use(), 0);
+}
+
+#[test]
 fn ruoyi_routes_before_typescript_barrel_navigation() {
     let rt = Runtime::new("W", ROOT, Arc::new(Budget::new(8_000_000))).unwrap();
     let web = WebAnalysis::install(&rt, ROOT, 2_000_000).unwrap();
