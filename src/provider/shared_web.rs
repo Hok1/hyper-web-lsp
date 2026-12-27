@@ -243,17 +243,33 @@ impl Binding {
         &self,
         h: &Handle,
         session: &str,
-        uri: &str,
+        (uri, text): (&str, &str),
         c: &'a Cancellation,
-        text: &str,
         leases: &mut Vec<Lease>,
+        with_scopes: bool,
     ) -> std::result::Result<hosted::View<'a>, Status> {
         let data = match self.facts(h, session, uri, c) {
             Err(Status::BudgetExceeded) => {
-                return self.live(h, uri, text, c, leases).map(|(_, view)| view);
+                let (file, mut view) = self.live(h, uri, text, c, leases)?;
+                if with_scopes {
+                    view.set_scopes(file.scopes);
+                }
+                return Ok(view);
             }
             result => result?,
         };
+        // The navigation half of v33 already carries lexical ranges.
+        // Decode only that field, only on the requesting import document.
+        if with_scopes {
+            #[derive(serde::Deserialize)]
+            struct Ranges {
+                scopes: std::collections::BTreeMap<usize, std::ops::Range<usize>>,
+            }
+            let (ranges, mut view): (Ranges, hosted::View) =
+                serde_json::from_slice(data.as_slice()).map_err(|_| Status::Error)?;
+            view.set_scopes(ranges.scopes);
+            return Ok(view);
+        }
         let (_, view): (serde::de::IgnoredAny, hosted::View) =
             serde_json::from_slice(data.as_slice()).map_err(|_| Status::Error)?;
         Ok(view)

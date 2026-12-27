@@ -91,6 +91,32 @@ fn type_only(node: Node) -> bool {
         .any(|child| child.kind() == "type" && !child.is_named())
 }
 
+fn record_scope(f: &mut File, n: Node, base: usize) {
+    let Some(x) = n.child_by_field_name("name") else {
+        return;
+    };
+    if !n
+        .parent()
+        .is_some_and(|p| p.kind() == "lexical_declaration")
+    {
+        return;
+    }
+    let mut ancestor = n.parent();
+    while let Some(scope) = ancestor {
+        if matches!(
+            scope.kind(),
+            "statement_block" | "for_statement" | "for_in_statement"
+        ) {
+            f.scopes.insert(
+                base + x.start_byte(),
+                base + scope.start_byte()..base + scope.end_byte(),
+            );
+            break;
+        }
+        ancestor = scope.parent();
+    }
+}
+
 fn scan_node(f: &mut File, n: Node, s: &str, base: usize) {
     let text = |x: Node| &s[x.byte_range()];
     let field = |key| n.child_by_field_name(key);
@@ -228,24 +254,8 @@ fn scan_node(f: &mut File, n: Node, s: &str, base: usize) {
                         }
                     }
                 }
-                if n.kind() == "variable_declarator"
-                    && n.parent()
-                        .is_some_and(|p| p.kind() == "lexical_declaration")
-                {
-                    let mut ancestor = n.parent();
-                    while let Some(scope) = ancestor {
-                        if matches!(
-                            scope.kind(),
-                            "statement_block" | "for_statement" | "for_in_statement"
-                        ) {
-                            f.scopes.insert(
-                                base + x.start_byte(),
-                                base + scope.start_byte()..base + scope.end_byte(),
-                            );
-                            break;
-                        }
-                        ancestor = scope.parent();
-                    }
+                if n.kind() == "variable_declarator" {
+                    record_scope(f, n, base);
                 }
                 f.symbols.push((
                     text(x).into(),

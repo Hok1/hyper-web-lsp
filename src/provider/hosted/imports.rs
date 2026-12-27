@@ -33,6 +33,9 @@ fn safe_head(mut body: &str) -> bool {
         }
     }
 }
+fn separator(ch: char) -> bool {
+    !ch.is_alphanumeric() && ch != '_' && ch != '$'
+}
 fn binding(name: &str) -> bool {
     const RESERVED: &str = "arguments eval await break case catch class const continue debugger default delete do else enum export extends false finally for function if implements import in instanceof interface let new null package private protected public return static super switch this throw true try typeof var void while with yield";
     !RESERVED.split_whitespace().any(|w| w == name)
@@ -110,14 +113,89 @@ impl View<'_> {
             None
         })
     }
-    fn binding_words<'a>(
+    pub(in crate::provider) fn set_scopes(
+        &mut self,
+        scopes: BTreeMap<usize, std::ops::Range<usize>>,
+    ) {
+        self.imports.scopes = scopes;
+    }
+
+    // Skip a word only inside a proven local binding whose extent does
+    // not contain the edit. Free uses elsewhere must still veto the import.
+    fn disjoint<'a>(
         &'a self,
         text: &'a str,
-        span: std::ops::Range<usize>,
-    ) -> impl Iterator<Item = &'a str> {
-        self.code_spans(text, span).flat_map(move |range| {
-            text[range].split(|ch: char| !ch.is_alphanumeric() && ch != '_' && ch != '$')
-        })
+        site: Site,
+    ) -> BTreeMap<&'a str, Vec<std::ops::Range<usize>>> {
+        let prefix = &text[site.start..site.end];
+        let mut locals = BTreeMap::<&str, Vec<std::ops::Range<usize>>>::new();
+        let [(base, tail)] = self.scripts.as_slice() else {
+            return locals;
+        };
+        for (&decl, scope) in &self.imports.scopes {
+            if scope.contains(&site.start)
+                || scope.start < *base
+                || scope.end > *tail
+                || !scope.contains(&decl)
+            {
+                continue;
+            }
+            let Some(rest) = text.get(decl..scope.end) else {
+                continue;
+            };
+            if !rest.starts_with(prefix) {
+                continue;
+            }
+            // A switch body has its own block even where navigation only
+            // recorded the enclosing function's statement block.
+            if text[scope.start..decl].contains("switch") {
+                continue;
+            }
+            let name = rest.split(separator).next().unwrap_or_default();
+            locals.entry(name).or_default().push(scope.clone());
+        }
+        // Plain parameters bind throughout their function. Complex patterns,
+        // default initializers and generics stay conservative.
+        for row in &self.rows {
+            if row.kind != "function" || row.parent_id.is_some() {
+                continue;
+            }
+            let Some(signature) = row.signature.as_deref().filter(|s| s.contains(prefix)) else {
+                continue;
+            };
+            let Some(params) = signature
+                .strip_prefix(&row.name)
+                .and_then(|s| s.strip_prefix('('))
+                .and_then(|s| s.strip_suffix(')'))
+            else {
+                continue;
+            };
+            let (Ok(start), Ok(end)) = (
+                byte_offset(text, row.selection.end),
+                byte_offset(text, row.range.end),
+            ) else {
+                continue;
+            };
+            if (start..end).contains(&site.start) {
+                continue;
+            }
+            let plain = |s: &str| !s.is_empty() && s.chars().all(|ch| !separator(ch));
+            if !params.split(',').all(|s| {
+                let mut parts = s.split(':').map(str::trim);
+                plain(parts.next().unwrap_or_default())
+                    && parts.next().is_none_or(plain)
+                    && parts.next().is_none()
+            }) {
+                continue;
+            }
+            for param in params.split(',') {
+                let name = param.split(':').next().unwrap_or_default().trim();
+                if name.starts_with(prefix) {
+                    locals.entry(name).or_default().push(start..end);
+                }
+            }
+        }
+        locals
     }
 
     // Calls inside variable initializers are not necessarily in the
@@ -151,23 +229,15 @@ impl View<'_> {
             || end > *tail
             || prefix.is_empty()
             || self.imports.imports.contains_key(prefix)
-            || self.rows.iter().any(|row| row.name == prefix)
+            || self.rows.iter().enumerate().any(|(i, row)| {
+                row.name == prefix && row.parent_id.is_none() && !self.excluded.contains(&i)
+            })
             || !prefix.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_' || c == '$')
         {
             return None;
         }
         let script = &text[*base..*tail];
         if script.contains("\\u") || !safe_head(script) {
-            return None;
-        }
-        // An occurrence elsewhere may be a parameter, destructuring
-        // binding or another declaration invisible to top-level rows.
-        if self
-            .binding_words(text, *base..*tail)
-            .filter(|word| *word == prefix)
-            .nth(1)
-            .is_some()
-        {
             return None;
         }
         let insert =
@@ -397,11 +467,29 @@ impl Site {
 
         // Reject even later hoisted or destructured names, without
         // scanning the whole document again per completion.
-        for word in view.binding_words(text, 0..text.len()) {
-            if c.cancelled() {
-                return;
+        let locals = view.disjoint(text, self);
+        for code in view.code_spans(text, 0..text.len()) {
+            let mut at = code.start;
+            for part in text[code].split_inclusive(separator) {
+                if c.cancelled() {
+                    return;
+                }
+                let offset = at;
+                at += part.len();
+                let word = part.trim_end_matches(separator);
+                if !word.starts_with(prefix)
+                    || offset == self.start
+                    || locals
+                        .get(word)
+                        .is_some_and(|ranges| ranges.iter().any(|r| r.contains(&offset)))
+                {
+                    continue;
+                }
+                if word == prefix {
+                    return;
+                }
+                matches.remove(word);
             }
-            matches.remove(word);
         }
         for (name, found) in matches {
             if c.cancelled() {
