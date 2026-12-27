@@ -519,3 +519,49 @@ fn reverse_after_many_unrelated_exports_under_small_lease() {
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].target.document, doc("z.ts"));
 }
+
+#[test]
+fn nested_paths_bind_both_relation_directions_without_inheriting_a_root_decoy() {
+    let defs = "export interface Api {} export class Base {run(x:number): void {}}";
+    let app = "import {I,B} from '@/barrel'; class A extends B implements I {override run(y:number): void {}}";
+    let barrel = "export {Api as I, Base as B} from '@/types'";
+    for (cfg, count) in [
+        (
+            r#"{"compilerOptions":{"baseUrl":"./lib","paths":{"@/*":["src/*"]}}}"#,
+            2,
+        ),
+        ("{", 0),
+        ("{}", 0),
+        (
+            r#"{"compilerOptions":{"paths":{"@/*":["../../src/*"]}}}"#,
+            0,
+        ),
+    ] {
+        let (p, h) = setup(&[
+            ("tsconfig.json", CONFIG),
+            ("src/types.ts", defs),
+            ("src/barrel.ts", barrel),
+            ("packages/ui/tsconfig.json", cfg),
+            ("packages/ui/lib/src/types.ts", defs),
+            ("packages/ui/lib/src/barrel.ts", barrel),
+            ("packages/ui/views/app.ts", app),
+        ]);
+        let v = Hosted::new(&h, "S", &|| 1, Some(&p));
+        let target = "packages/ui/lib/src/types.ts";
+        let source = "packages/ui/views/app.ts";
+        let forward = links(&v, source);
+        assert!(links(&v, "src/types.ts").is_empty(), "root decoy");
+        assert_eq!(forward.len(), count);
+        let reverse = links(&v, target);
+        assert_eq!(reverse.len(), count);
+        for edge in forward {
+            assert_eq!(edge.target.document, doc(target));
+            assert!(
+                reverse
+                    .iter()
+                    .any(|r| r.target.symbol_id == edge.source.symbol_id
+                        && r.source.symbol_id == edge.target.symbol_id)
+            );
+        }
+    }
+}
