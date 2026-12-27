@@ -55,7 +55,11 @@ fn literal(n: Node, s: &str) -> Option<String> {
 pub(super) fn call(f: &mut File, n: Node, s: &str, base: usize) -> Option<()> {
     let fun = &s[n.child_by_field_name("function")?.byte_range()];
     let args = n.child_by_field_name("arguments")?;
-    let mut arg = args.named_child(0)?;
+    let mut walk = args.walk();
+    let mut values = args
+        .named_children(&mut walk)
+        .filter(|n| n.kind() != "comment");
+    let mut arg = values.next()?;
     let mut method = match fun {
         "fetch" => "GET".into(),
         "request" | "axios" => "ANY".into(),
@@ -67,7 +71,7 @@ pub(super) fn call(f: &mut File, n: Node, s: &str, base: usize) -> Option<()> {
     let options = if arg.kind() == "object" {
         Some(arg)
     } else if fun == "fetch" {
-        args.named_child(1)
+        values.next()
     } else {
         None
     };
@@ -76,11 +80,35 @@ pub(super) fn call(f: &mut File, n: Node, s: &str, base: usize) -> Option<()> {
             method = "ANY".into()
         }
         for pair in opts.named_children(&mut opts.walk()) {
-            if pair.kind() != "pair" {
+            // Object properties apply left to right. A later spread or
+            // computed key can replace method, including fetch's default.
+            // Preserve the original URL as a candidate when it may change.
+            match pair.kind() {
+                "comment" => continue,
+                "shorthand_property_identifier" => {
+                    certain = false;
+                    match &s[pair.byte_range()] {
+                        "method" => method = "ANY".into(),
+                        "url" if fun != "fetch" => arg = pair,
+                        _ => {}
+                    }
+                    continue;
+                }
+                "pair" => {}
+                _ => {
+                    certain = false;
+                    method = "ANY".into();
+                    continue;
+                }
+            }
+            let field = pair.child_by_field_name("key")?;
+            let key = s[field.byte_range()].trim_matches(['\'', '"']);
+            if field.kind() == "computed_property_name" || key.contains('\\') || key == "__proto__"
+            {
                 certain = false;
+                method = "ANY".into();
                 continue;
             }
-            let key = s[pair.child_by_field_name("key")?.byte_range()].trim_matches(['\'', '"']);
             let val = pair.child_by_field_name("value")?;
             match key {
                 "method" => {
