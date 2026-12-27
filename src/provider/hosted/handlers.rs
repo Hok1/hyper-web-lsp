@@ -120,7 +120,7 @@ impl View<'_> {
                 return Ok(());
             };
             let name = &body[id.byte_range()];
-            if bindings.insert(name, slot).is_some() {
+            if bindings.insert(name, (slot, None::<&str>)).is_some() {
                 return Ok(());
             }
         }
@@ -135,12 +135,16 @@ impl View<'_> {
                     .iter()
                     .map(|r| &body[r.clone()]),
             );
+        let mut counts = BTreeMap::new();
         for pattern in locals {
             if pattern.contains('\\') {
                 return Ok(());
             }
             for name in pattern.split(|ch: char| !ch.is_alphanumeric() && ch != '_' && ch != '$') {
-                bindings.remove(name);
+                if !name.is_empty() {
+                    *counts.entry(name).or_insert(0usize) += 1;
+                    bindings.remove(name);
+                }
             }
         }
         if bindings.is_empty() {
@@ -156,15 +160,53 @@ impl View<'_> {
                 return Err(Status::Cancelled);
             }
             let node = cursor.node();
+            // The cursor visits direct statements in source order. Accept
+            // only a fresh, immutable alias and at most one static field.
+            if node.kind() == "variable_declarator"
+                && node.parent().is_some_and(|p| {
+                    p.kind() == "lexical_declaration"
+                        && p.child_by_field_name("kind")
+                            .is_some_and(|k| k.kind() == "const")
+                })
+                && node.child_by_field_name("type").is_none()
+                && let Some(id) = node
+                    .child_by_field_name("name")
+                    .filter(|n| n.kind() == "identifier")
+                && let Some(value) = node.child_by_field_name("value")
+            {
+                let name = &body[id.byte_range()];
+                if counts.get(name) == Some(&1) {
+                    if value.kind() == "identifier" {
+                        if let Some(&source) = bindings.get(&body[value.byte_range()]) {
+                            bindings.insert(name, source);
+                        }
+                    } else if value.kind() == "member_expression"
+                        && value.child_by_field_name("optional_chain").is_none()
+                        && let Some(obj) = value
+                            .child_by_field_name("object")
+                            .filter(|n| n.kind() == "identifier")
+                        && let Some(&(slot, None)) = bindings.get(&body[obj.byte_range()])
+                        && let Some(prop) = value
+                            .child_by_field_name("property")
+                            .filter(|n| n.kind() == "property_identifier")
+                    {
+                        bindings.insert(name, (slot, Some(&body[prop.byte_range()])));
+                    }
+                }
+            }
             if node.kind() == "member_expression"
                 && let Some(obj) = node
                     .child_by_field_name("object")
                     .filter(|o| o.kind() == "identifier")
-                && let Some(&slot) = bindings.get(&body[obj.byte_range()])
+                && let Some(&(slot, field)) = bindings.get(&body[obj.byte_range()])
                 && let Some(prop) = node
                     .child_by_field_name("property")
                     .filter(|p| p.kind() == "property_identifier")
             {
+                if let Some(field) = field {
+                    self.projections
+                        .insert(base + prop.start_byte(), field.into());
+                }
                 self.parameter_accesses.push((
                     base + prop.start_byte(),
                     base + prop.end_byte(),

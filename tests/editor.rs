@@ -451,6 +451,21 @@ function shadow(row:Row) {{ {{ const row:Other=x; row.us }} }}
 function collision(row:Row) {{ row.us; var row=other }}
 function destructured({{row}}:Row) {{ return row.us }}
 function empty(row:Row) {{ row.us }}
+function alias(row:Row) {{ const selected = row; return selected.us }}
+function chained(row:Row) {{ const a = row; const selected = a; return selected.us }}
+function field(row:Row) {{ const selected = row.profile; return selected.us }}
+function projected(row:Row) {{ const a = row.profile; const selected = a; return selected.us }}
+function before(row:Row) {{ selected.us; const selected = row }}
+function mutable(row:Row) {{ let selected = row; selected.us }}
+function computed(row:Row) {{ const selected = row[key]; return selected.us }}
+function primitive(row:Row) {{ const selected = row.userId; selected.us }}
+function missing(row:Row) {{ const selected = row.absent; selected.us }}
+function opaque(row:Row) {{ const selected = get(row); selected.us }}
+function shadowAlias(row:Row) {{ const selected = row; items.map(selected=>selected.us) }}
+function duplicates(row:Row) {{ const selected = row; selected.us; var selected=other }}
+function conditional(row:Row) {{ const selected = row || other; selected.us }}
+function optional(row:Row) {{ const selected = row.maybe; selected.us }}
+function ambiguous(row:Row) {{ const selected = row.uncertain; selected.us }}
 </script>"#
     )
     .replace('\n', "\r\n");
@@ -476,7 +491,9 @@ function empty(row:Row) {{ row.us }}
         ),
         save(
             "src/model.ts",
-            "export interface UserRecord {userId:number}",
+             "import type {Details as Other} from './profile'; export interface UserRecord {userId:number; profile:Other; maybe?:Other; uncertain:Other|string}",
+        ),
+        save("src/profile.ts","export interface Details {userEmail:string}",
         ),
     ])
     .unwrap();
@@ -508,6 +525,9 @@ function empty(row:Row) {{ row.us }}
         Some(("userId", "number")),
     ];
     let starts = body
+        .split_once("function alias")
+        .unwrap()
+        .0
         .match_indices("row.us")
         .map(|(i, _)| i + 6)
         .collect::<Vec<_>>();
@@ -538,6 +558,34 @@ function empty(row:Row) {{ row.us }}
             assert!(page.items.is_empty(), "{at} {:?}", page.items);
         }
     }
+    let aliases = body
+        .match_indices("selected.us")
+        .map(|(a, _)| a + 11)
+        .collect::<Vec<_>>();
+    assert_eq!(aliases.len(), 15);
+    for (idx, &at) in aliases.iter().enumerate() {
+        let page = e.run(ticket(at), &c);
+        assert_eq!(page.status, Status::Partial);
+        match idx {
+            0 | 1 => assert!(
+                matches!(&page.items[..],[Entry::Completion{label,..}] if label=="userId"),
+                "{idx} {:?}",
+                page.items
+            ),
+            2 | 3 => assert!(
+                matches!(&page.items[..],[Entry::Completion{label,type_name:Some(ty),..}] if label=="userEmail" && ty=="string"),
+                "{idx} {:?}",
+                page.items
+            ),
+            _ => assert!(page.items.is_empty(), "{idx} {:?}", page.items),
+        }
+    }
+    rt.apply(&[save(
+        "src/profile.ts",
+        "export interface Renamed {userWrong:number}",
+    )])
+    .unwrap();
+    assert!(e.run(ticket(aliases[2]), &c).items.is_empty());
     let stale = ticket(starts[0]);
     rt.apply(&[save(
         "src/index.ts",
