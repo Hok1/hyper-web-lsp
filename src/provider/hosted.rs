@@ -361,7 +361,7 @@ impl View<'_> {
             } else {
                 self.namespaces
                     .insert(name.into(), path.trim_matches(['\'', '"']).into());
-                if stmt.children(&mut stmt.walk()).any(|x| x.kind() == "type") {
+                if crate::type_only(stmt) {
                     self.imports.type_imports.insert(name.into());
                 }
             }
@@ -378,11 +378,10 @@ impl View<'_> {
             };
             if let Some(id) = alias
                 && n.kind() == "export_specifier"
-                && (n.child(0).is_some_and(|x| x.kind() == "type")
+                && (crate::type_only(n)
                     || n.parent()
                         .and_then(|p| p.parent())
-                        .and_then(|p| p.child(1))
-                        .is_some_and(|x| x.kind() == "type"))
+                        .is_some_and(crate::type_only))
             {
                 self.type_exports.insert(body[id.byte_range()].into());
             }
@@ -407,16 +406,6 @@ impl View<'_> {
                     (String::new(), body[name.byte_range()].into()),
                 );
             }
-        }
-        if n.kind() == "import_clause"
-            && n.parent()
-                .and_then(|p| p.child(1))
-                .is_some_and(|x| x.kind() == "type")
-            && let Some(id) = n.named_child(0).filter(|x| x.kind() == "identifier")
-        {
-            self.imports
-                .type_imports
-                .insert(body[id.byte_range()].into());
         }
         if n.kind() == "import_statement"
             || n.kind() == "export_statement" && n.child_by_field_name("declaration").is_none()

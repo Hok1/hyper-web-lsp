@@ -1929,3 +1929,111 @@ fn vue_format_aligns_standalone_braces_once_without_touching_literal_lines() {
         text.replace("\r\n{\r\nconst", "\r\n  {\r\nconst")
     );
 }
+
+#[test]
+fn vue_runtime_calls_distinguish_type_modifiers_from_exported_names() {
+    let root = "file:///fixture/";
+    let uri = "file:///fixture/User.vue";
+    let rt = shared::Runtime::new("W", root, Arc::new(Budget::new(12_000_000))).unwrap();
+    let web = hyper_web_lsp::WebAnalysis::install(&rt, root, 1_000_000).unwrap();
+    let p = web.provider(rt.session("S").unwrap()).unwrap();
+    let h = p.attach("W", serde_json::json!({}), 1_000_000).unwrap();
+    let g = || h.revision();
+    let e = Editor::new(&h, "S", &g, Some(&p));
+    let save = |name: &str, text: &str| Change::Saved {
+        uri: format!("{root}{name}"),
+        text: text.into(),
+    };
+    rt.apply(&[
+        save(
+            "tsconfig.json",
+            r#"{"compilerOptions":{"paths":{"@/*":["src/*"]}}}"#,
+        ),
+        save("src/api.ts", "export interface User { name:string } export function listUser(id:number):User { throw 0 }"),
+        save("other.ts", "export function load(id:string):void {}"),
+    ])
+    .unwrap();
+    let value = "export {listUser as users} from './api'";
+    let named = "import {users as load}";
+    for (import, barrel, allowed) in [
+        (named, value, true),
+        (
+            "import load",
+            "export {listUser as default} from './api'",
+            true,
+        ),
+        (
+            "import /* only */ type load",
+            "export {listUser as default} from './api'",
+            false,
+        ),
+        (
+            "import {users as load}",
+            "export {type /* only */ listUser as users} from './api'",
+            false,
+        ),
+        ("import type\r\n{users as load}", value, false),
+        ("import {type/* only */ users as load}", value, false),
+        (
+            named,
+            "export /* only */ type {listUser as users} from './api'",
+            false,
+        ),
+        (
+            "import {type as load}",
+            "export {listUser as type} from './api'",
+            true,
+        ),
+    ] {
+        let text = format!(
+            "<script setup lang='ts'>\r\n{import} from '@/index';\r\n/*😀*/ load('bad');\r\nconst user = load(1);\r\nuser.na;\r\n</script>"
+        );
+        rt.apply(&[save("User.vue", &text), save("src/index.ts", barrel)])
+            .unwrap();
+        let ask = |action| {
+            e.run(
+                e.query(
+                    "q",
+                    Some(Document {
+                        uri: uri.into(),
+                        version: h.read("S", uri).unwrap().version,
+                    }),
+                    action,
+                    10,
+                ),
+                &Cancellation::default(),
+            )
+        };
+        let pos = |s: &str| position(&text, text.find(s).unwrap()).unwrap();
+        let hover = ask(Action::Hover(pos("load(")));
+        let help = ask(Action::SignatureHelp(pos("'bad'")));
+        let diagnostics = ask(Action::Diagnostics(Scope::File));
+        let completion = ask(Action::Completion {
+            position: pos(";\r\n</script>"),
+            trigger: None,
+        });
+        for page in [&hover, &help, &diagnostics, &completion] {
+            assert_eq!(page.status, Status::Partial);
+            assert_eq!(
+                page.items.len(),
+                usize::from(allowed),
+                "{import} / {barrel}: {:?}",
+                page.items
+            );
+        }
+        if allowed {
+            assert!(
+                matches!(&completion.items[0],Entry::Completion{label,replace,..} if label=="name" && replace.expected=="na")
+            );
+            assert!(
+                matches!(&hover.items[0],Entry::Hover{declaration,source,..} if declaration.start.character==7 && source.document.uri.ends_with("/src/api.ts"))
+            );
+            assert!(
+                matches!(&help.items[0],Entry::SignatureHelp{active_parameter:Some(0),signatures,..} if signatures[0].contains("id:number"))
+            );
+            assert!(
+                matches!(&diagnostics.items[0],Entry::Diagnostic{rule,location,..} if rule=="web.incompatible-argument" && location.range.start==pos("'bad'"))
+            );
+        }
+    }
+}
