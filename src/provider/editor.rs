@@ -147,17 +147,22 @@ impl EditorProvider for WebProvider {
         let mut items = vec![];
         let mut next_cursor = None;
         let mut count = 0;
-        let mut emit = |item| {
-            if count >= skip {
-                if items.len() == q.limit {
+        // Delay owned strings and edits until the entry belongs to this page.
+        macro_rules! emit {
+            ($item:expr) => {{
+                if count < skip {
+                    count += 1;
+                    true
+                } else if items.len() == q.limit {
                     next_cursor = Some(cursor(count));
-                    return false;
+                    false
+                } else {
+                    items.push($item);
+                    count += 1;
+                    true
                 }
-                items.push(item);
-            }
-            count += 1;
-            true
-        };
+            }};
+        }
         if let Action::Completion { position: p, .. } = &q.action {
             let at = byte_offset(text, *p).map_err(|_| Status::Error)?;
             let a = text[..at].trim_end_matches(ident).len();
@@ -188,7 +193,7 @@ impl EditorProvider for WebProvider {
                                     && matches!(row.kind.as_str(), "property" | "method")
                                     && row.name.starts_with(&text[a..at])
                                     && row.name.chars().all(ident)
-                                    && !emit(Entry::Completion {
+                                    && !emit!(Entry::Completion {
                                         id: row.symbol_id.clone(),
                                         label: row.name.clone(),
                                         qualified_name: format!("{}.{}", ty.name, row.name),
@@ -244,7 +249,7 @@ impl EditorProvider for WebProvider {
                             }
                             if row.parent_id.is_none()
                                 && row.name.starts_with(&text[a..at])
-                                && !emit(Entry::Completion {
+                                && !emit!(Entry::Completion {
                                     id: row.symbol_id.clone(),
                                     label: row.name.clone(),
                                     qualified_name: row.name.clone(),
@@ -277,7 +282,7 @@ impl EditorProvider for WebProvider {
                         } = &q.action
                         {
                             if *diagnostic_id == id && *r == range {
-                                emit(Entry::CodeAction {
+                                emit!(Entry::CodeAction {
                                     id,
                                     title: "Remove redundant semicolon".into(),
                                     edits: vec![Edit {
@@ -288,7 +293,7 @@ impl EditorProvider for WebProvider {
                                 });
                                 break;
                             }
-                        } else if !emit(Entry::Diagnostic {
+                        } else if !emit!(Entry::Diagnostic {
                             id: id.clone(),
                             location: Location {
                                 document: doc.clone(),
@@ -313,7 +318,7 @@ impl EditorProvider for WebProvider {
                                 hosted::Mismatch::Return => "return",
                                 hosted::Mismatch::Argument => "argument",
                             };
-                            if !emit(Entry::Diagnostic {
+                            if !emit!(Entry::Diagnostic {
                                 id: format!(
                                     "web-{category}-{}",
                                     self.cursor_key
@@ -336,7 +341,7 @@ impl EditorProvider for WebProvider {
                             if c.cancelled() {
                                 return Err(Status::Cancelled);
                             }
-                            if !emit(Entry::Diagnostic {
+                            if !emit!(Entry::Diagnostic {
                                 id: format!(
                                     "web-syntax-{}",
                                     self.cursor_key
@@ -371,7 +376,7 @@ impl EditorProvider for WebProvider {
                     let edits =
                         super::format::edits(text, &view.format, *selection, newline, &rules, c)?;
                     if !edits.is_empty() {
-                        emit(Entry::Format {
+                        emit!(Entry::Format {
                             id: "web-script-format".into(),
                             edits,
                         });

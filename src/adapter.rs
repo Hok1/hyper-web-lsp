@@ -226,32 +226,59 @@ impl Project {
                     let Some(include) = q["includeDeclaration"].as_bool() else {
                         return fail("error");
                     };
-                    for (p, file) in &self.files {
+                    let declaration = self.relative(target["uri"].as_str().unwrap());
+                    'files: for (p, file) in &self.files {
                         if cancelled() {
                             return fail("cancelled");
                         }
-
+                        let excluded = if !include && declaration.as_ref() == Some(p) {
+                            let pos = &target["range"]["start"];
+                            byte_at(
+                                &self.texts[p],
+                                pos["line"].as_u64().unwrap() as usize,
+                                pos["character"].as_u64().unwrap() as usize,
+                            )
+                        } else {
+                            None
+                        };
+                        // Without lexical scopes binding is independent of the occurrence.
+                        // Retain just the last proven answer, only within this file and page.
+                        let mut last = None;
                         for (start, id) in &file.words {
-                            if target["name"] != *id && !file.imports.contains_key(id) {
-                                continue;
+                            if cancelled() {
+                                return fail("cancelled");
                             }
-                            let mut probe = resolution();
-                            let defs = self.binding(p, id, *start, &mut probe);
-                            if probe.incomplete || defs.len() != 1 || defs[0] != target {
-                                continue;
-                            }
-                            let mut item = self.item(p, id, "reference", *start);
-                            if !include
-                                && item["uri"] == target["uri"]
-                                && item["range"] == target["range"]
+                            if excluded == Some(*start)
+                                || (target["name"] != *id && !file.imports.contains_key(id))
                             {
                                 continue;
                             }
-                            item["confidence"] = json!("inferred");
-                            if (offset..end).contains(&count) {
-                                items.push(item)
+                            let matches = if let Some((name, hit)) = last
+                                && name == id
+                            {
+                                hit
+                            } else {
+                                let mut probe = resolution();
+                                let defs = self.binding(p, id, *start, &mut probe);
+                                let hit = !probe.incomplete && defs.len() == 1 && defs[0] == target;
+                                if file.scopes.is_empty() {
+                                    last = Some((id, hit));
+                                }
+                                hit
+                            };
+                            if !matches {
+                                continue;
                             }
                             count += 1;
+                            // Static references are always partial. One extra hit proves continuation.
+                            if count > end {
+                                break 'files;
+                            }
+                            if count > offset {
+                                let mut item = self.item(p, id, "reference", *start);
+                                item["confidence"] = json!("inferred");
+                                items.push(item)
+                            }
                         }
                     }
                     result["status"] = json!("partial");
