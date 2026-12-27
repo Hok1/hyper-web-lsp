@@ -250,8 +250,14 @@ impl WebProvider {
             None => (None, h.reserve(cap).map_err(|_| Status::BudgetExceeded)?),
         };
         let mut project = Project::at(self.root.clone().ok_or(Status::Error)?);
-        let mut left = cap;
+        let left = std::cell::Cell::new(cap);
         let mut extra = Vec::new();
+        let mut retain_source = |len| -> std::result::Result<(), Status> {
+            let mut remaining = left.get();
+            extra.extend(source_lease(h, len, &mut remaining)?);
+            left.set(remaining);
+            Ok(())
+        };
         if r.operation == Operation::Routes
             && let Some(page) = self.manifest_routes(h, r, c, cap)?
         {
@@ -332,7 +338,7 @@ impl WebProvider {
                                 return Err(Status::Stale);
                             }
                             // Transfer source accounting before the transient lease drops.
-                            extra.extend(source_lease(h, pair.snapshot.text.len(), &mut left)?);
+                            retain_source(pair.snapshot.text.len())?;
                             let file = WebAnalysis::decode_file(pair.facts.as_slice())?;
                             return load(project, path, uri, pair.snapshot, Some(Ok(file)));
                         }
@@ -353,7 +359,7 @@ impl WebProvider {
                         .snapshot
                         .wrapping_add(self.cursor_key.hash_one((uri, s.version)));
                 }
-                extra.extend(source_lease(h, s.text.len(), &mut left)?);
+                retain_source(s.text.len())?;
                 if defer
                     && !path.ends_with(".json")
                     && !path.ends_with(".yaml")
@@ -382,11 +388,14 @@ impl WebProvider {
                     |uri| {
                         let snap = h
                             .read(&r.session_id, uri)
-                            .map_err(WebAnalysis::fact_error)?;
+                            .map_err(shared_web::Binding::fact_error)?;
                         if snap.revision != r.revision {
                             return Err(Status::Stale);
                         }
-                        Ok(snap.text)
+                        // Only one transient scan is live. Persistent reads
+                        // consume the shared slice separately.
+                        let lease = source_lease(h, snap.text.len(), &mut left.get())?;
+                        Ok((snap.text, lease))
                     },
                     &mut read,
                 )?;
@@ -760,7 +769,7 @@ fn reference_sources(
     uris: &mut Vec<String>,
     name: &str,
     c: &Cancellation,
-    source: impl Fn(&str) -> std::result::Result<Arc<str>, Status>,
+    source: impl Fn(&str) -> std::result::Result<(Arc<str>, Option<Lease>), Status>,
     mut read: impl FnMut(&mut Project, &str, &str) -> std::result::Result<(), Status>,
 ) -> std::result::Result<(), Status> {
     let mut deferred = crate::Project::at(project.root.clone());
@@ -777,9 +786,9 @@ fn reference_sources(
         ) {
             continue;
         }
-        let text = source(&uri)?;
+        let (text, lease) = source(&uri)?;
         if text.contains(name) || text.contains('*') {
-            drop(text);
+            drop((text, lease));
             read(project, &key, &uri)?;
         } else {
             deferred.record_input(&key, &text);

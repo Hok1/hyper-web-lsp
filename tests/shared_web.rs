@@ -1912,7 +1912,7 @@ fn first_references_defer_unrelated_facts_but_follow_renames_and_stars() {
     const CALLER: &str = "file:///fixture/caller.ts";
     const OTHER: &str = "file:///fixture/unrelated.ts";
     const BODY: &str = "import {listUser} from './api';\nlistUser()";
-    struct Disk(&'static str);
+    struct Disk(&'static str, bool);
     impl shared::WorkspaceFiles for Disk {
         fn visit(&self, _: &Cancellation, f: &mut dyn FnMut(&str) -> Result<()>) -> Result<()> {
             for path in [URI, API, BARREL, CALLER, OTHER] {
@@ -1930,29 +1930,36 @@ fn first_references_defer_unrelated_facts_but_follow_renames_and_stars() {
                     "import {listUser as load} from './barrel';\nload()"
                 }
                 CALLER => "import {users as load} from './barrel';\nload()",
+                OTHER if self.1 => return Ok(" ".repeat(750_000).into()),
                 OTHER => "export function ignored(){}",
                 _ => return Err(Error::Denied),
             }
             .into())
         }
     }
-    for barrel in [
+    let cases = [
         "",
         "export * from './api'",
         "export {listUser as users} from './api'",
         "import {listUser as fn} from './api';export {fn as users}",
-    ] {
-        let rt = Runtime::new("W", ROOT, Arc::new(Budget::new(16_000_000))).unwrap();
-        let web = WebAnalysis::install(&rt, ROOT, 2_000_000).unwrap();
+    ];
+    for (barrel, pressure) in cases.into_iter().map(|s| (s, false)).chain([("", true)]) {
+        let rt = Runtime::new("W", ROOT, Arc::new(Budget::new(550_000))).unwrap();
+        let web = WebAnalysis::install(&rt, ROOT, 50_000).unwrap();
         let p = web
-            .provider_with_files(rt.session("A").unwrap(), Arc::new(Disk(barrel)))
+            .provider_with_files(rt.session("A").unwrap(), Arc::new(Disk(barrel, pressure)))
             .unwrap();
-        let h = p.attach("W", json!({}), 1_000_000).unwrap();
+        let h = p.attach("W", json!({}), 100_000).unwrap();
         let mut q:Request=serde_json::from_value(json!({"contract":"H1","workspaceId":"W","revision":h.revision(),"requestId":"r","sessionId":"A","operation":"references","includeDeclaration":false,"document":{"uri":URI,"version":1},"position":{"line":1,"character":1},"limit":1})).unwrap();
         let c = Cancellation::default();
         let mut locations = Vec::new();
         loop {
             let page = collect(&p, &h, &q, &c);
+            if pressure {
+                assert_eq!(page.status, Status::BudgetExceeded);
+                assert!(page.items.is_empty());
+                break;
+            }
             assert_eq!(page.status, Status::Partial, "{barrel}");
             assert!(!page.complete);
             if barrel.is_empty() && q.cursor.is_none() {
@@ -1965,6 +1972,9 @@ fn first_references_defer_unrelated_facts_but_follow_renames_and_stars() {
             if q.cursor.is_none() {
                 break;
             }
+        }
+        if pressure {
+            continue;
         }
         assert!(
             locations.contains(&(CALLER.to_owned(), 1)),
