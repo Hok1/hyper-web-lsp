@@ -585,3 +585,29 @@ fn unknown_request_origin_keeps_only_a_partial_candidate() {
     assert_eq!(r["items"][0]["confidence"], "inferred");
     assert_eq!(r["complete"], false);
 }
+
+#[test]
+fn reference_pages_exclude_declaration_and_respect_shadowing() {
+    let mut p = Project::default();
+    p.put(
+        "a.ts",
+        "export const x=1; x;\nfunction f(){const x=2; x;}\n'😀'; x;",
+    );
+    p.put("b.ts", "import {x} from './a'; x; x;");
+    let mut q = at("references", "a.ts", 13);
+    q["includeDeclaration"] = json!(false);
+    q["limit"] = json!(2);
+    let mut hits = vec![];
+    for n in [2, 2, 1] {
+        let r = p.query(&q, false);
+        assert_eq!(r["status"], "partial");
+        let items = r["items"].as_array().unwrap();
+        assert_eq!(items.len(), n);
+        for item in items {
+            hits.push(item["range"]["start"]["character"].as_u64().unwrap());
+        }
+        q["cursor"] = r["nextCursor"].clone();
+    }
+    assert_eq!(hits, [18, 6, 8, 23, 26]);
+    assert!(q["cursor"].is_null());
+}
