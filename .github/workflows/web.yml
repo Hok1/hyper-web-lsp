@@ -41,6 +41,9 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $result = $line | ConvertFrom-Json
           if ($result.routes -ne 602 -or $result.pages -ne 4) { throw 'Probe did not collect all calls' }
+      - name: Verify public sample facts and warm restarts across six modes
+        shell: pwsh
+        run: ./scripts/verify-ruoyi.ps1 -Root tests/fixtures/ruoyi -Executable target/debug/examples/routes_probe.exe -CacheParent $env:RUNNER_TEMP -Group sample
       - run: cargo build --lib --release --locked --offline
       - run: cargo build --bin hyper-web-lsp --release --locked --offline
       - shell: pwsh

@@ -4,7 +4,8 @@ param(
     [string[]]$Groups = @("file", "full", "js", "ts", "vue"),
     [ValidateSet("legacy","shared","cached","cached-edit","manifest","manifest-cached")]
     [string[]]$Modes = @("legacy","shared"),
-    [int]$Rounds = 3
+    [int]$Rounds = 3,
+    [switch]$IncludeFacts
 )
 $ErrorActionPreference = "Stop"
 foreach ($group in $Groups) {
@@ -18,6 +19,10 @@ foreach ($group in $Groups) {
             foreach ($part in @((Resolve-Path -LiteralPath $Root).Path, $mode, $group, "--hold")) {
                 $info.ArgumentList.Add($part)
             }
+            if ($IncludeFacts) {
+                $info.ArgumentList.Add("--facts")
+                $info.StandardOutputEncoding = [Text.Encoding]::UTF8
+            }
             $proc = [Diagnostics.Process]::Start($info)
             try {
                 $line = $proc.StandardOutput.ReadLine()
@@ -30,7 +35,7 @@ foreach ($group in $Groups) {
                 $row = ConvertFrom-Json -InputObject $line -AsHashtable
                 $row["peak_working_set"] = $peak
                 $row["round"] = $round
-                ConvertTo-Json -InputObject $row -Compress
+                ConvertTo-Json -InputObject $row -Depth 10 -Compress
             } finally {
                 $proc.StandardInput.Close()
                 $proc.Dispose()
