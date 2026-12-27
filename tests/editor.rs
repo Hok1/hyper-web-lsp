@@ -2403,6 +2403,14 @@ fn ruoyi_unbound_call_and_typed_import_have_source_aligned_edits() {
     ] {
         assert!(ask("src/app.ts", text, "listUs(").is_empty(), "{text}");
     }
+    for text in [
+        "function sibling(UserModel: UserModel) {}\nlet user: UserMo;",
+        "function sibling(){let UserModel=1;let value: UserModel;}\nlet user: UserMo;",
+    ] {
+        assert!(ask("src/app.ts", text, "UserMo").is_empty(), "{text}");
+    }
+    let combining = "function sibling(){const listUser\u{301}=1;return listUser()}\nlistUs(1)";
+    assert!(ask("src/app.ts", combining, "listUs(").is_empty());
     let hits = ask("src/User.vue", &src, "listUs");
     assert_eq!(hits.len(), 1);
     assert!(hits[0].contains("import { listUser } from '@/api/system/user';"));

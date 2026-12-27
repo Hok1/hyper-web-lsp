@@ -132,7 +132,16 @@ impl View<'_> {
         let [(base, tail)] = self.scripts.as_slice() else {
             return locals;
         };
+        // A value binding does not prove that a type reference is local.
+        if site.types {
+            return locals;
+        }
+        let mut checked = *base;
+        let mut switch = None;
         for (&decl, scope) in &self.imports.scopes {
+            if self.cancel.is_some_and(Cancellation::cancelled) {
+                return locals;
+            }
             if scope.contains(&site.start)
                 || scope.start < *base
                 || scope.end > *tail
@@ -148,15 +157,46 @@ impl View<'_> {
             }
             // A switch body has its own block even where navigation only
             // recorded the enclosing function's statement block.
-            if text[scope.start..decl].contains("switch") {
+            if let Some(idx) = text[checked..decl].rfind("switch") {
+                switch = Some(checked + idx);
+            }
+            checked = decl;
+            if switch.is_some_and(|at| scope.start <= at) {
                 continue;
             }
             let name = rest.split(separator).next().unwrap_or_default();
+            // A combining mark or joiner can continue a JS identifier.
+            if !rest[name.len()..].starts_with(|ch: char| {
+                ch.is_whitespace() || matches!(ch, '=' | ':' | ',' | ';' | '!' | '}')
+            }) {
+                continue;
+            }
             locals.entry(name).or_default().push(scope.clone());
         }
         // Plain parameters bind throughout their function. Complex patterns,
         // default initializers and generics stay conservative.
+        // Source-ordered sibling declarations allow a single pass for
+        // converting UTF-16 endpoints, even for many matching parameters.
+        let mut last = Position {
+            line: 0,
+            character: 0,
+        };
+        let mut byte = 0;
+        let mut advance = |p: Position| {
+            let line = p.line.checked_sub(last.line)?;
+            let character = if line == 0 {
+                p.character.checked_sub(last.character)?
+            } else {
+                p.character
+            };
+            byte += byte_offset(&text[byte..], Position { line, character }).ok()?;
+            last = p;
+            Some(byte)
+        };
         for row in &self.rows {
+            if self.cancel.is_some_and(Cancellation::cancelled) {
+                return locals;
+            }
             if row.kind != "function" || row.parent_id.is_some() {
                 continue;
             }
@@ -170,10 +210,8 @@ impl View<'_> {
             else {
                 continue;
             };
-            let (Ok(start), Ok(end)) = (
-                byte_offset(text, row.selection.end),
-                byte_offset(text, row.range.end),
-            ) else {
+            let (Some(start), Some(end)) = (advance(row.selection.end), advance(row.range.end))
+            else {
                 continue;
             };
             if (start..end).contains(&site.start) {
@@ -194,6 +232,16 @@ impl View<'_> {
                     locals.entry(name).or_default().push(start..end);
                 }
             }
+        }
+        for scopes in locals.values_mut() {
+            scopes.sort_unstable_by_key(|r| r.start);
+            scopes.dedup_by(|next, prev| {
+                if next.start > prev.end {
+                    return false;
+                }
+                prev.end = prev.end.max(next.end);
+                true
+            });
         }
         locals
     }
@@ -479,9 +527,11 @@ impl Site {
                 let word = part.trim_end_matches(separator);
                 if !word.starts_with(prefix)
                     || offset == self.start
-                    || locals
-                        .get(word)
-                        .is_some_and(|ranges| ranges.iter().any(|r| r.contains(&offset)))
+                    || locals.get(word).is_some_and(|ranges| {
+                        ranges
+                            .get(ranges.partition_point(|r| r.end <= offset))
+                            .is_some_and(|r| r.contains(&offset))
+                    })
                 {
                     continue;
                 }
