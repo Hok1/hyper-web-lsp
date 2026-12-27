@@ -47,6 +47,7 @@ impl View<'_> {
         body: &str,
         base: usize,
         index: usize,
+        loop_start: usize,
     ) -> std::result::Result<(), Status> {
         let (Some(params), Some(block)) = (
             n.child_by_field_name("parameters"),
@@ -62,8 +63,16 @@ impl View<'_> {
         // Treat every name in a destructuring pattern as a possible binding.
         let mut shadowed = std::collections::BTreeSet::new();
         let names = std::iter::once(&body[params.byte_range()])
-            .chain(self.rows[index..].iter().map(|r| r.name.as_str()));
+            .chain(self.rows[index..].iter().map(|r| r.name.as_str()))
+            .chain(
+                self.loop_bindings[loop_start..]
+                    .iter()
+                    .map(|r| &body[r.clone()]),
+            );
         for pattern in names {
+            if self.cancel.is_some_and(Cancellation::cancelled) {
+                return Err(Status::Cancelled);
+            }
             if pattern.contains('\\') {
                 return Ok(());
             }
@@ -81,7 +90,10 @@ impl View<'_> {
                 continue;
             };
             let name = &body[f.byte_range()];
-            if self.imports.imports.contains_key(name) && !shadowed.contains(name) {
+            if name != "arguments"
+                && self.imports.imports.contains_key(name)
+                && !shadowed.contains(name)
+            {
                 self.record_call(f, args, base);
             }
         }

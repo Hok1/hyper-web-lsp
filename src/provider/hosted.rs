@@ -36,6 +36,8 @@ pub(super) struct View<'a> {
     pub(super) redundant: Vec<usize>,
     pub(super) mismatches: Vec<(usize, usize, Mismatch, String)>,
     #[serde(skip)]
+    loop_bindings: Vec<std::ops::Range<usize>>,
+    #[serde(skip)]
     check_literals: bool,
     #[serde(skip)]
     script_origin: Option<Position>,
@@ -588,6 +590,16 @@ impl View<'_> {
                 return_type,
             });
         }
+        // for-in/of var bindings have a left field, not a variable_declarator.
+        let loop_start = self.loop_bindings.len();
+        if n.kind() == "for_in_statement"
+            && parent.is_some()
+            && n.child_by_field_name("kind")
+                .is_some_and(|k| k.kind() == "var")
+            && let Some(left) = n.child_by_field_name("left")
+        {
+            self.loop_bindings.push(left.byte_range());
+        }
         for child in n.named_children(&mut n.walk()) {
             self.visit(child, body, base, owner, module, depth + 1)?
         }
@@ -600,7 +612,8 @@ impl View<'_> {
                         && p.parent().is_some_and(|outer| outer.kind() == "program"))
             })
         {
-            self.handler_calls(n, body, base, index)?;
+            self.handler_calls(n, body, base, index, loop_start)?;
+            self.loop_bindings.truncate(loop_start);
         }
         Ok(())
     }
@@ -639,6 +652,7 @@ pub(super) fn parse<'a>(
         syntax: vec![],
         redundant: vec![],
         mismatches: Vec::new(),
+        loop_bindings: Vec::new(),
         check_literals: false,
         script_origin: None,
         format: vec![],
