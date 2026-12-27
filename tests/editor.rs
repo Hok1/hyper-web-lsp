@@ -2293,6 +2293,46 @@ fn ruoyi_unbound_call_and_typed_import_have_source_aligned_edits() {
             })
             .collect::<Vec<_>>()
     };
+    // Keep the original UTF-16 positions and all trivia in both edit paths.
+    for mention in [
+        "// 😀 listUs",
+        "/* listUser */",
+        "const tip = 'listUs listUser'",
+        "const tip = `listUs listUser`",
+    ] {
+        let body = src.replace(
+            "  listUs(proxy.",
+            &format!("  {mention}\r\n  listUs(proxy."),
+        );
+        assert_ne!(body, src);
+        let hits = ask("src/User.vue", &body, "listUs");
+        assert_eq!(hits.len(), 1, "{mention}");
+        assert!(hits[0].contains(&format!("{mention}\r\n  listUser(proxy.")));
+    }
+    let typed = "// UserMo\r\nconst tip = \"UserModel 😀\";\r\nlet user: UserMo;";
+    assert_eq!(
+        ask("src/app.ts", typed, "UserMo"),
+        [format!(
+            "import type {{ UserModel }} from '@/models';\r\n{}",
+            typed.replace(": UserMo;", ": UserModel;")
+        )]
+    );
+    for body in [
+        "// listUs(1)",
+        "const log = 'listUs(1)'",
+        "const text = `listUs(1)`",
+        "/*\nlet user: UserMo;\n*/",
+        "const log = `\nlet user: UserMo;\n`",
+        "const text = `${listUser}`;\nlistUs(1)",
+        "/* listUser */ function run(listUser){\nlistUs(1)\n}",
+    ] {
+        let prefix = if body.contains("UserMo") {
+            "UserMo"
+        } else {
+            "listUs"
+        };
+        assert!(ask("src/app.ts", body, prefix).is_empty(), "{body}");
+    }
     let hits = ask("src/User.vue", &src, "listUs");
     assert_eq!(hits.len(), 1);
     assert!(hits[0].contains("import { listUser } from '@/api/system/user';"));
