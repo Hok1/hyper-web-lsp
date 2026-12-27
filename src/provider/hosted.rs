@@ -246,10 +246,14 @@ impl View<'_> {
         body: &str,
         base: usize,
         module: &str,
+        local_scopes: bool,
     ) -> std::result::Result<(), Status> {
         let mut stack: Vec<VisitFrame> = Vec::new();
         for (n, entering) in crate::named_events(root) {
             if entering {
+                if local_scopes && n.kind() == "variable_declarator" {
+                    crate::record_scope(&mut self.imports, n, base);
+                }
                 let parent = stack.last().and_then(|frame| frame.owner);
                 stack.push(self.enter(n, body, base, parent, module)?);
             } else {
@@ -769,7 +773,7 @@ pub(super) fn parse<'a>(
                 .named_children(&mut tree.root_node().walk())
                 .take_while(|node| node.kind() == "comment")
                 .any(|node| body[node.byte_range()].contains("@ts-nocheck"));
-        view.visit(tree.root_node(), body, base, &module)?;
+        view.visit(tree.root_node(), body, base, &module, shared.is_none())?;
         view.arguments
             .retain_imports(tree.root_node(), body, &view.imports);
         if tree.root_node().has_error()
@@ -882,7 +886,14 @@ impl WebProvider {
         let mut live = Vec::new();
         let load = |key: &str, source: Arc<str>, leases: &mut Vec<Lease>| match &self.shared {
             Some(b) => b
-                .view(h, &s.session_id, key, c, &source, leases)
+                .view(
+                    h,
+                    &s.session_id,
+                    (key, &source),
+                    c,
+                    leases,
+                    key == uri && matches!(scope, Search::Imports { .. }),
+                )
                 .map(|mut view| {
                     view.cancel = Some(c);
                     view

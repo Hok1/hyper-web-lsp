@@ -2368,6 +2368,49 @@ fn ruoyi_unbound_call_and_typed_import_have_source_aligned_edits() {
         ask("src/app.ts", call, "listUs"),
         ["import { listUser } from '@/api/system/user';\nconst info=`😀 listUser ${listUser(1)}`"]
     );
+    // A sibling handler in the actual user view can own the same local
+    // spelling. Importing here must not capture another free reference.
+    for sibling in [
+        "const listUser = () => 1; listUser()",
+        "let listUs = 1; log(listUs)",
+        "{ const listUser = 1; log(listUser) }",
+    ] {
+        let body = src.replace(
+            "function handleStatusChange(row) {",
+            &format!("function handleStatusChange(row) {{\r\n  {sibling}"),
+        );
+        assert_ne!(body, src);
+        let hits = ask("src/User.vue", &body, "listUs(proxy.");
+        assert_eq!(hits.len(), 1, "{sibling}");
+        assert!(hits[0].contains(sibling));
+    }
+    for text in [
+        "function sibling(listUser){return listUser()}\nlistUs(1)",
+        "function sibling(listUs: string){log(listUs)}\nlistUs(1)",
+        "function outer(){\n { const listUser = 1; log(listUser) }\n listUs(1)\n}",
+        "function other(){const listUser=1;log(listUser)}\nlistUs(1)",
+    ] {
+        assert_eq!(ask("src/app.ts", text, "listUs(").len(), 1, "{text}");
+    }
+    for text in [
+        "function sibling(){return listUser()}\nlistUs(1)",
+        "function sibling(){const listUser=1}\nlistUser(2);\nlistUs(1)",
+        "function run(){\n listUs(1)\n const listUser=1\n}",
+        "function run(){ { var listUser=1 }\n listUs(1)\n}",
+        "function run(){ const listUser=1;\n listUs(1)\n}",
+        "function sibling(){const listUser=1}\nfunction run(listUser){\n listUs(1)\n}",
+        "function sibling(listUser) {return listUser()}\nconst listUser=1;\nlistUs(1)",
+    ] {
+        assert!(ask("src/app.ts", text, "listUs(").is_empty(), "{text}");
+    }
+    for text in [
+        "function sibling(UserModel: UserModel) {}\nlet user: UserMo;",
+        "function sibling(){let UserModel=1;let value: UserModel;}\nlet user: UserMo;",
+    ] {
+        assert!(ask("src/app.ts", text, "UserMo").is_empty(), "{text}");
+    }
+    let combining = "function sibling(){const listUser\u{301}=1;return listUser()}\nlistUs(1)";
+    assert!(ask("src/app.ts", combining, "listUs(").is_empty());
     let hits = ask("src/User.vue", &src, "listUs");
     assert_eq!(hits.len(), 1);
     assert!(hits[0].contains("import { listUser } from '@/api/system/user';"));
