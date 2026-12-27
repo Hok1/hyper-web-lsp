@@ -2,7 +2,7 @@ use super::{WebProvider, hosted};
 use hyper_lsp_core::{Cancellation, Handle, Range, Status, byte_offset, editor::*, position};
 use std::{hash::BuildHasher, sync::Arc};
 
-fn span(text: &str, a: usize, b: usize) -> Outcome<Range> {
+pub(super) fn span(text: &str, a: usize, b: usize) -> Outcome<Range> {
     Ok(Range {
         start: position(text, a).map_err(|_| Status::Error)?,
         end: position(text, b).map_err(|_| Status::Error)?,
@@ -222,6 +222,7 @@ impl EditorProvider for WebProvider {
             }
         }
         let mut imported_call = None;
+        let mut auto = None;
         let mut render = |view: hosted::View| -> Outcome<()> {
             match &q.action {
                 Action::Completion { position: p, .. } => {
@@ -243,6 +244,8 @@ impl EditorProvider for WebProvider {
                         // imported binding. A partial spelling alone is not proof.
                         if a < at && view.imported_call_at(&text[a..b], a, b) {
                             imported_call = Some((a, b, range));
+                        } else if at == b && a < at {
+                            auto = view.import_site(uri, text, a, b);
                         }
                         for row in &view.rows {
                             if c.cancelled() {
@@ -267,6 +270,7 @@ impl EditorProvider for WebProvider {
                             {
                                 // A local overflow already proved there is another page.
                                 imported_call = None;
+                                auto = None;
                                 break;
                             }
                         }
@@ -473,6 +477,30 @@ impl EditorProvider for WebProvider {
                 },
             )?;
         }
+        if let Some(site) = auto {
+            let generation = || q.generation;
+            let service =
+                hyper_lsp_core::hosted::Hosted::new(h, &q.session_id, &generation, Some(self));
+            let ticket = service.query(&q.request_id, doc.clone(), None, 1);
+            if ticket.scope().revision != q.revision {
+                return Err(Status::Stale);
+            }
+            self.window(
+                h,
+                &ticket,
+                c,
+                hosted::Search::Imports {
+                    start: site.start,
+                    end: site.end,
+                },
+                |_, others, project, available| {
+                    if let Some(from) = project.relative(uri) {
+                        site.suggestions(text, &from, others, project, available, c, &mut emit);
+                    }
+                    (Vec::<()>::new(), None)
+                },
+            )?;
+        }
         if c.cancelled() {
             return Err(Status::Cancelled);
         }
@@ -485,6 +513,8 @@ impl EditorProvider for WebProvider {
             partial_reason: Some(
                 if matches!(q.action, Action::Diagnostics(_)) {
                     "Partial script checks and proven direct literal calls"
+                } else if auto.is_some() {
+                    "Local declarations and unique named imports within this project only"
                 } else if imported_call.is_some() {
                     "Local declarations and proven imported calls only"
                 } else {

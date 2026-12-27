@@ -2118,3 +2118,253 @@ fn imported_callee_follows_local_pages_and_rechecks_the_barrel() {
     assert_eq!(e.run(old, &c).status, Status::Stale);
     check(&["loadA", "loadB"]);
 }
+
+#[test]
+fn auto_import_proves_the_value_and_returns_reversible_edits() {
+    let root = "file:///fixture/";
+    let rt = shared::Runtime::new("W", root, Arc::new(Budget::new(12_000_000))).unwrap();
+    let web = hyper_web_lsp::WebAnalysis::install(&rt, root, 1_000_000).unwrap();
+    let p = web.provider(rt.session("S").unwrap()).unwrap();
+    let h = p.attach("W", serde_json::json!({}), 2_000_000).unwrap();
+    let g = || h.revision();
+    let e = Editor::new(&h, "S", &g, Some(&p));
+    let save = |path: &str, text: &str| Change::Saved {
+        uri: format!("{root}{path}"),
+        text: text.into(),
+    };
+    let api = "export function fetchUser(id:number) {}";
+    let index = "export {fetchUser as listUsers} from './api'";
+    let body =
+        "<template>😀</template>\r\n<script setup lang='ts'>\r\n/*😀*/ listUs(1)\r\n</script>";
+    rt.apply(&[
+        save(
+            "tsconfig.json",
+            r#"{"compilerOptions":{"paths":{"@/*":["src/*"]}}}"#,
+        ),
+        save("src/api.ts", api),
+        save("src/index.ts", index),
+        save("User.vue", body),
+    ])
+    .unwrap();
+    let query = |src: &str| {
+        let uri = format!("{root}User.vue");
+        let version = h.read("S", &uri).unwrap().version;
+        let at = src.find("listUs(").unwrap() + 6;
+        e.query(
+            "c",
+            Some(Document { uri, version }),
+            Action::Completion {
+                position: position(src, at).unwrap(),
+                trigger: None,
+            },
+            10,
+        )
+    };
+    let c = Cancellation::default();
+    let old = query(body);
+    let page = e.run(query(body), &c);
+    assert_eq!(page.status, Status::Partial);
+    let [
+        Entry::Completion {
+            label,
+            replace,
+            imports,
+            ..
+        },
+    ] = &page.items[..]
+    else {
+        panic!("missing authorized export {:?}", page.items)
+    };
+    assert_eq!(label, "listUsers");
+    assert_eq!(replace.expected, "listUs");
+    assert_eq!(imports.len(), 1);
+    let edited = apply_edits(body, &[replace.clone(), imports[0].clone()]).unwrap();
+    let line = "import { listUsers } from '@/index';\r\n";
+    assert_eq!(
+        edited,
+        body.replace("/*😀*/", &format!("{line}/*😀*/"))
+            .replace("listUs(", "listUsers(")
+    );
+    assert_eq!(
+        edited
+            .replacen(line, "", 1)
+            .replace("listUsers(", "listUs("),
+        body
+    );
+    rt.apply(&[save("src/b.ts", "export function listUsers(){}")])
+        .unwrap();
+    assert_eq!(e.run(old, &c).status, Status::Stale);
+    assert!(e.run(query(body), &c).items.is_empty());
+    rt.apply(&[Change::Deleted {
+        uri: format!("{root}src/b.ts"),
+    }])
+    .unwrap();
+    for src in [
+        body.replace("/*😀*/", "const listUsers = 1;"),
+        body.replace("/*😀*/", "//"),
+        body.replace("listUs(1)", "'listUs(1)'"),
+    ] {
+        rt.apply(&[save("User.vue", &src)]).unwrap();
+        assert!(
+            e.run(query(&src), &c)
+                .items
+                .iter()
+                .all(|i| matches!(i,Entry::Completion{imports,..} if imports.is_empty()))
+        );
+    }
+    rt.apply(&[
+        save("User.vue", body),
+        save(
+            "src/index.ts",
+            "export type {fetchUser as listUsers} from './api'",
+        ),
+    ])
+    .unwrap();
+    assert!(e.run(query(body), &c).items.is_empty());
+    let stop = Cancellation::default();
+    stop.cancel();
+    assert_eq!(e.run(query(body), &stop).status, Status::Cancelled);
+}
+
+#[test]
+fn ruoyi_unbound_call_and_typed_import_have_source_aligned_edits() {
+    let root = "file:///fixture/";
+    let src = include_str!("fixtures/ruoyi/src/views/system/user/index.vue")
+        .replace("listUser, resetUserPwd", "resetUserPwd")
+        .replace("listUser(proxy.", "listUs(proxy.");
+    let ask = |path: &str, body: &str, prefix: &str| {
+        let files = [
+            (path, body),
+            (
+                "src/api/system/user.js",
+                include_str!("fixtures/ruoyi/src/api/system/user.js"),
+            ),
+            ("src/models.ts", "export interface UserModel {}"),
+            (
+                "src/bad.ts",
+                "export {listUser as delete} from './api/system/user'",
+            ),
+            ("other/package.json", "{}"),
+            ("other/mock.ts", "export function listUser(){}"),
+            (
+                "tsconfig.json",
+                r#"{"compilerOptions":{"paths":{"@/*":["src/*"]}}}"#,
+            ),
+        ]
+        .into_iter()
+        .map(|(path, body)| (format!("{root}{path}"), Arc::from(body)))
+        .collect();
+        let p = create_provider(
+            Arc::new(MemoryHost::new(root, 16_000_000, 1, files)),
+            serde_json::json!({"rootUri":root}),
+        );
+        let h = p.attach("W", serde_json::json!({}), 4_000_000).unwrap();
+        let e = Editor::new(&h, "S", &|| 1, Some(&p));
+        let pos = position(body, body.rfind(prefix).unwrap() + prefix.len()).unwrap();
+        let page = e.run(
+            e.query(
+                "c",
+                Some(Document {
+                    uri: format!("{root}{path}"),
+                    version: 1,
+                }),
+                Action::Completion {
+                    position: pos,
+                    trigger: None,
+                },
+                20,
+            ),
+            &Cancellation::default(),
+        );
+        assert_eq!(page.status, Status::Partial);
+        page.items
+            .into_iter()
+            .filter_map(|item| {
+                let Entry::Completion {
+                    replace, imports, ..
+                } = item
+                else {
+                    return None;
+                };
+                let edits = std::iter::once(replace).chain(imports).collect::<Vec<_>>();
+                let applied = apply_edits(body, &edits).unwrap();
+                (applied != body && edits.iter().any(|e| e.insert.starts_with("import ")))
+                    .then_some(applied)
+            })
+            .collect::<Vec<_>>()
+    };
+    let hits = ask("src/User.vue", &src, "listUs");
+    assert_eq!(hits.len(), 1);
+    assert!(hits[0].contains("import { listUser } from '@/api/system/user';"));
+    assert!(hits[0].contains("listUser(proxy."));
+    let ts = "let user: UserMo;";
+    assert_eq!(
+        ask("src/app.ts", ts, "UserMo"),
+        ["import type { UserModel } from '@/models';\nlet user: UserModel;"]
+    );
+    for body in [
+        "/* license */\n'use client';\nlistUs(1)",
+        "/// <reference path='x' />\nlistUs(1)",
+        "function f(listUser){\nlistUs(1)\n}",
+        "function f(listUs){\nlistUs(1)\n}",
+        "// license\r'use client';\nlistUs(1)",
+        "// license\u{2028}'use client';\nlistUs(1)",
+        "// license\u{2029}'use client';\nlistUs(1)",
+    ] {
+        assert!(ask("src/app.ts", body, "listUs").is_empty());
+    }
+    // delUser from the real API is valid, the export alias delete is not.
+    assert_eq!(
+        ask("src/app.ts", "del()", "del"),
+        ["import { delUser } from '@/api/system/user';\ndelUser()"]
+    );
+}
+
+#[test]
+fn auto_import_rejects_incomplete_authorized_inventories() {
+    const APP: &str = "file:///fixture/app.ts";
+    struct Files;
+    impl shared::WorkspaceFiles for Files {
+        fn visit(&self, _: &Cancellation, f: &mut dyn FnMut(&str) -> Result<()>) -> Result<()> {
+            f("file:///fixture/api.ts")?;
+            f(APP)?;
+            f("file:///fixture/z.ts")
+        }
+        fn read(&self, uri: &str) -> Result<Arc<str>> {
+            match uri {
+                APP => Ok("listUs(1)".into()),
+                "file:///fixture/api.ts" => Ok("export function listUsers(){}".into()),
+                _ => Err(Error::Denied),
+            }
+        }
+    }
+    let rt =
+        shared::Runtime::new("W", "file:///fixture/", Arc::new(Budget::new(12_000_000))).unwrap();
+    let web = hyper_web_lsp::WebAnalysis::install(&rt, "file:///fixture/", 1_000_000).unwrap();
+    let p = web
+        .provider_with_files(rt.session("S").unwrap(), Arc::new(Files))
+        .unwrap();
+    let h = p.attach("W", serde_json::json!({}), 2_000_000).unwrap();
+    let g = || h.revision();
+    let e = Editor::new(&h, "S", &g, Some(&p));
+    let page = e.run(
+        e.query(
+            "query",
+            Some(Document {
+                uri: APP.into(),
+                version: 1,
+            }),
+            Action::Completion {
+                position: Position {
+                    line: 0,
+                    character: 6,
+                },
+                trigger: None,
+            },
+            10,
+        ),
+        &Cancellation::default(),
+    );
+    assert_eq!(page.status, Status::Stale);
+    assert!(page.items.is_empty());
+}
