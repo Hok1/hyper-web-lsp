@@ -298,3 +298,27 @@ fn tsconfig_comments_and_trailing_commas() {
     );
     assert_eq!(p.definition("main.ts", 0, 31)[0]["name"], "list");
 }
+
+#[test]
+fn alias_specificity_precedes_candidate_existence() {
+    let mut p = project();
+    p.put("legacy/index.ts", "export const list = 1");
+    for (paths, resolved) in [
+        (json!({"@/*":["legacy/*"],"@/index":["src/index"]}), true),
+        (json!({"@/*":["legacy/*"],"@/in*":["src/in*"]}), true),
+        (json!({"@/*":["legacy/*"],"@/index":["missing"]}), false),
+        (json!({"@/*":["legacy/*"],"@/*ex":["src/*ex"]}), false),
+    ] {
+        p.put(
+            "tsconfig.json",
+            &json!({"compilerOptions":{"paths":paths}}).to_string(),
+        );
+        let hits = p.definition("main.ts", 0, 31);
+        if resolved {
+            assert_eq!(hits.len(), 1);
+            assert_eq!(hits[0]["uri"], "file:///fixture/src/user.ts");
+        } else {
+            assert!(hits.is_empty());
+        }
+    }
+}
