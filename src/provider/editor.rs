@@ -265,11 +265,21 @@ impl EditorProvider for WebProvider {
                     }
                 }
                 Action::Diagnostics(Scope::File) | Action::CodeActions { .. } => {
+                    // A project diagnostic and its file repair use different requests
+                    // but must still refer to the same authorized editor snapshot.
+                    let diagnostic_scope = (
+                        &q.workspace_id,
+                        &q.session_id,
+                        q.generation,
+                        q.revision,
+                        uri,
+                        doc.version,
+                    );
                     for &at in &view.redundant {
                         let range = span(text, at, at + 1)?;
                         let id = format!(
                             "web-extra-semicolon-{}",
-                            self.cursor_key.hash_one((uri, doc.version, q.revision, at))
+                            self.cursor_key.hash_one((diagnostic_scope, at))
                         );
                         if let Action::CodeActions {
                             diagnostic_id,
@@ -316,8 +326,7 @@ impl EditorProvider for WebProvider {
                             if !emit(Entry::Diagnostic {
                                 id: format!(
                                     "web-{category}-{}",
-                                    self.cursor_key
-                                        .hash_one((uri, doc.version, q.revision, a, b))
+                                    self.cursor_key.hash_one((diagnostic_scope, a, b))
                                 ),
                                 location: Location {
                                     document: doc.clone(),
@@ -339,8 +348,7 @@ impl EditorProvider for WebProvider {
                             if !emit(Entry::Diagnostic {
                                 id: format!(
                                     "web-syntax-{}",
-                                    self.cursor_key
-                                        .hash_one((uri, doc.version, q.revision, a, b))
+                                    self.cursor_key.hash_one((diagnostic_scope, a, b))
                                 ),
                                 location: Location {
                                     document: doc.clone(),

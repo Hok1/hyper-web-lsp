@@ -1820,3 +1820,59 @@ fn vue_member_and_argument_checks_use_the_same_most_specific_mapping() {
         }
     }
 }
+
+#[test]
+fn vue_quickfix_belongs_to_the_diagnosed_session_and_generation() {
+    let root = "file:///fixture/";
+    let uri = "file:///fixture/Fix.vue";
+    let doc = Document {
+        uri: uri.into(),
+        version: 2,
+    };
+    let a =
+        "<template>;;</template>\r\n<script setup>\r\n/* ;; */ const a='😀;;';; // ;;\r\n</script>";
+    let b = a.replace("const a", "const b");
+    let host = Arc::new(MemoryHost::new(
+        root,
+        4_000_000,
+        7,
+        [(uri.into(), a.into())].into(),
+    ));
+    let p = create_provider(host, serde_json::json!({"rootUri":root}));
+    let h = p.attach("W", serde_json::json!({}), 1_000_000).unwrap();
+    h.apply(
+        &[("A", a), ("B", b.as_str())].map(|(session, text)| Change::Edit {
+            session: session.into(),
+            document: doc.clone(),
+            text: text.into(),
+        }),
+    )
+    .unwrap();
+    let c = Cancellation::default();
+    let query = |session: &str, generation: u64, action: Action| {
+        let epoch = || generation;
+        let e = Editor::new(&h, session, &epoch, Some(&p));
+        e.run(e.query("request", Some(doc.clone()), action, 20), &c)
+    };
+    let page = query("A", 1, Action::Diagnostics(Scope::File));
+    let [Entry::Diagnostic { id, location, .. }] = &page.items[..] else {
+        panic!("expected only the extra semicolon: {:?}", page.status)
+    };
+    let fix = || Action::CodeActions {
+        diagnostic_id: id.clone(),
+        range: location.range,
+    };
+    let own = query("A", 1, fix());
+    let [Entry::CodeAction { edits, .. }] = &own.items[..] else {
+        panic!("missing own repair")
+    };
+    assert_eq!(apply_edits(a, edits).unwrap(), a.replace("';; //", "'; //"));
+    assert!(
+        query("B", 1, fix()).items.is_empty(),
+        "another session accepted A's fix"
+    );
+    assert!(
+        query("A", 2, fix()).items.is_empty(),
+        "new generation accepted an old fix"
+    );
+}
