@@ -175,7 +175,7 @@ impl EditorProvider for WebProvider {
                     h,
                     &ticket,
                     c,
-                    hosted::Search::Members,
+                    hosted::Search::Members { at },
                     |view, others, project, available| {
                         if let Some((owner, ty)) =
                             hosted::members(at, doc, &view, others, project, available)

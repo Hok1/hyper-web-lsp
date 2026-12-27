@@ -32,6 +32,8 @@ pub(super) struct View<'a> {
     generics: BTreeMap<usize, Vec<String>>,
     pub(super) field_types: BTreeMap<usize, String>,
     accesses: Vec<(usize, usize, String)>,
+    projections: BTreeMap<usize, String>,
+    optional_fields: Vec<usize>,
     parameter_accesses: Vec<(usize, usize, usize, usize)>,
     pub(super) syntax: Vec<(usize, usize)>,
     pub(super) redundant: Vec<usize>,
@@ -470,6 +472,9 @@ impl View<'_> {
             if kind == "property"
                 && let Some(ty) = annotation(n, body, "type")
             {
+                if n.children(&mut n.walk()).any(|v| v.kind() == "?") {
+                    self.optional_fields.push(index);
+                }
                 self.field_types.insert(index, ty);
             }
             if kind == "variable"
@@ -650,6 +655,8 @@ pub(super) fn parse<'a>(
         generics: Default::default(),
         field_types: Default::default(),
         accesses: vec![],
+        projections: Default::default(),
+        optional_fields: vec![],
         parameter_accesses: vec![],
         syntax: vec![],
         redundant: vec![],
@@ -862,7 +869,7 @@ impl WebProvider {
             let mut pending = BTreeMap::new();
 
             let is_package = |key: &str| {
-                matches!(scope, Search::Members)
+                matches!(scope, Search::Members { .. })
                     && (key == "package.json"
                         || key.ends_with("/package.json")
                         || key == "pnpm-workspace.yaml")
@@ -898,7 +905,7 @@ impl WebProvider {
             // a barrel already visited during reverse discovery.
             let mut reverse = pending.keys().cloned().collect::<Vec<_>>().into_iter();
             let mut queue = std::collections::VecDeque::from(["tsconfig.json".to_owned()]);
-            if matches!(scope, Search::Members) {
+            if matches!(scope, Search::Members { .. }) {
                 queue.extend(["package.json".to_owned(), "pnpm-workspace.yaml".to_owned()]);
                 queue.extend(
                     pending
@@ -908,7 +915,15 @@ impl WebProvider {
                 );
             }
             const AUTO: &str = "auto-imports.d.ts";
-            let auto = matches!(scope, Search::Members)
+            let projection = if let Search::Members { at } = scope {
+                view.parameter_accesses
+                    .iter()
+                    .find(|(a, b, ..)| *a <= at && at <= *b)
+                    .and_then(|(a, ..)| view.projections.get(a))
+            } else {
+                None
+            };
+            let auto = matches!(scope, Search::Members { .. })
                 && view.scripts.len() == 1
                 && !view.refs.is_empty()
                 && pending.contains_key(AUTO);
@@ -1009,15 +1024,16 @@ impl WebProvider {
                         budget = before;
                         continue;
                     }
-                    if matches!(scope, Search::Members) {
-                        // Follow only fields selected by a toRefs binding.
-                        if !view.refs.is_empty() {
+                    if matches!(scope, Search::Members { .. }) {
+                        // Follow only selected fields.
+                        if !view.refs.is_empty() || projection.is_some() {
                             for (idx, name) in &parsed.field_types {
                                 let field = &parsed.rows[*idx].name;
-                                if view
-                                    .refs
-                                    .iter()
-                                    .any(|r| r.names.iter().any(|(key, _)| key == field))
+                                if (projection == Some(field)
+                                    || view
+                                        .refs
+                                        .iter()
+                                        .any(|r| r.names.iter().any(|(key, _)| key == field)))
                                     && let Some((spec, _)) = parsed.imports.imports.get(name)
                                 {
                                     queue.extend(project.candidates(
@@ -1526,7 +1542,7 @@ mod rows {
 pub(super) enum Search {
     Local,
     Diagnostics,
-    Members,
+    Members { at: usize },
     Relations,
     Call { at: usize, hover: bool },
 }
@@ -1686,6 +1702,24 @@ fn plain_interface<'a, 'b>(
     (decl.kind == "interface" && !target.generics.contains_key(&index)).then_some(origin)
 }
 
+fn field_type<'a>(
+    owner: &'a View,
+    ty: &Declaration,
+    field: &str,
+    required: bool,
+) -> Option<&'a str> {
+    let mut fields = owner
+        .rows
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| r.parent_id.as_ref() == Some(&ty.symbol_id) && r.name == field);
+    let (idx, _) = fields.next()?;
+    if fields.next().is_some() || (required && owner.optional_fields.binary_search(&idx).is_ok()) {
+        return None;
+    }
+    owner.field_types.get(&idx).map(String::as_str)
+}
+
 fn vue_ref_type<'a, 'b>(
     obj: &str,
     doc: &'a Document,
@@ -1788,23 +1822,8 @@ fn vue_ref_type<'a, 'b>(
         }
     }
     let (source, owner, ty) = plain_interface(doc, view, state, project, &modules, available)?;
-    let mut fields = owner
-        .rows
-        .iter()
-        .enumerate()
-        .filter(|(_, r)| r.parent_id.as_ref() == Some(&ty.symbol_id) && r.name == *field);
-    let (idx, _) = fields.next()?;
-    if fields.next().is_some() {
-        return None;
-    }
-    let (_, target, result) = plain_interface(
-        source,
-        owner,
-        owner.field_types.get(&idx)?,
-        project,
-        &modules,
-        available,
-    )?;
+    let name = field_type(owner, ty, field, false)?;
+    let (_, target, result) = plain_interface(source, owner, name, project, &modules, available)?;
     Some((target, result))
 }
 
@@ -1819,7 +1838,7 @@ pub(super) fn members<'a, 'b>(
     if view.gap && view.trailing_access != Some(at) {
         return None;
     }
-    if let Some(&(_, _, function, parameter)) = view
+    if let Some(&(start, _, function, parameter)) = view
         .parameter_accesses
         .iter()
         .find(|(a, b, ..)| *a <= at && at <= *b)
@@ -1838,7 +1857,13 @@ pub(super) fn members<'a, 'b>(
             .iter()
             .map(|(key, (d, v))| (key.as_str(), (d, v)))
             .collect();
-        let (_, owner, ty) = plain_interface(doc, view, name, project, &modules, available)?;
+        let (source, owner, ty) = plain_interface(doc, view, name, project, &modules, available)?;
+        if let Some(field) = view.projections.get(&start) {
+            let projected = field_type(owner, ty, field, true)?;
+            let (_, target, decl) =
+                plain_interface(source, owner, projected, project, &modules, available)?;
+            return Some((target, decl));
+        }
         return Some((owner, ty));
     }
     let (_, _, obj) = view
