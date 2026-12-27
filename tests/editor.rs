@@ -425,6 +425,130 @@ function loop() { load(8); for (var load of rows) {} }
 }
 
 #[test]
+fn handler_parameter_members_follow_their_own_declared_interface() {
+    let root = "file:///fixture/";
+    let uri = "file:///fixture/User.vue";
+    let real = include_str!("fixtures/ruoyi/src/views/system/user/index.vue");
+    let line = real
+        .lines()
+        .find(|line| line.contains("const userId = row.userId || ids.value"))
+        .unwrap();
+    let body = format!(
+        r#"<template>😀</template>
+<script setup lang='ts'>
+import type {{ User as Row }} from '@/index'
+interface Other {{userName:string}}
+const row:Other=globalRow
+function handleUpdate(row:Row) {{
+  /*😀*/ {line}
+}}
+function local(row:Other) {{ return row.us }}
+function dynamic(row) {{ return row.us }}
+function union(row:Other|Row) {{ return row.us }}
+function generic<Row>(row:Row) {{ return row.us }}
+function callback(row:Row) {{ items.map(row=>row.us) }}
+function shadow(row:Row) {{ {{ const row:Other=x; row.us }} }}
+function collision(row:Row) {{ row.us; var row=other }}
+function destructured({{row}}:Row) {{ return row.us }}
+function empty(row:Row) {{ row.us }}
+</script>"#
+    )
+    .replace('\n', "\r\n");
+    let rt = shared::Runtime::new("W", root, Arc::new(Budget::new(12_000_000))).unwrap();
+    let web = hyper_web_lsp::WebAnalysis::install(&rt, root, 1_000_000).unwrap();
+    let p = web.provider(rt.session("S").unwrap()).unwrap();
+    let h = p.attach("W", serde_json::json!({}), 1_000_000).unwrap();
+    let g = || h.revision();
+    let e = Editor::new(&h, "S", &g, Some(&p));
+    let save = |name: &str, text: &str| Change::Saved {
+        uri: format!("{root}{name}"),
+        text: text.into(),
+    };
+    rt.apply(&[
+        save("User.vue", &body),
+        save(
+            "tsconfig.json",
+            r#"{"compilerOptions":{"paths":{"@/*":["src/*"]}}}"#,
+        ),
+        save(
+            "src/index.ts",
+            "export { UserRecord as User } from './model'",
+        ),
+        save(
+            "src/model.ts",
+            "export interface UserRecord {userId:number}",
+        ),
+    ])
+    .unwrap();
+    let ticket = |at| {
+        e.query(
+            "members",
+            Some(Document {
+                uri: uri.into(),
+                version: h.read("S", uri).unwrap().version,
+            }),
+            Action::Completion {
+                position: position(&body, at).unwrap(),
+                trigger: None,
+            },
+            10,
+        )
+    };
+    let c = Cancellation::default();
+    let expected = [
+        Some(("userId", "number")),
+        Some(("userName", "string")),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        Some(("userId", "number")),
+    ];
+    let starts = body
+        .match_indices("row.us")
+        .map(|(i, _)| i + 6)
+        .collect::<Vec<_>>();
+    assert_eq!(starts.len(), expected.len());
+    for (&at, want) in starts.iter().zip(expected) {
+        let page = e.run(ticket(at), &c);
+        assert_eq!(page.status, Status::Partial);
+        if let Some((name, ty)) = want {
+            let [
+                Entry::Completion {
+                    label,
+                    type_name,
+                    replace,
+                    ..
+                },
+            ] = &page.items[..]
+            else {
+                panic!("missing {name} at {at}: {:?}", page.items)
+            };
+            assert_eq!(label, name);
+            assert_eq!(type_name.as_deref(), Some(ty));
+            assert_eq!(replace.range.start, position(&body, at - 2).unwrap());
+            assert_eq!(
+                replace.expected,
+                if at == starts[0] { "userId" } else { "us" }
+            );
+        } else {
+            assert!(page.items.is_empty(), "{at} {:?}", page.items);
+        }
+    }
+    let stale = ticket(starts[0]);
+    rt.apply(&[save(
+        "src/index.ts",
+        "export { UserRecord as User } from './missing'",
+    )])
+    .unwrap();
+    assert_eq!(e.run(stale, &c).status, Status::Stale);
+    assert!(e.run(ticket(starts[0]), &c).items.is_empty());
+}
+
+#[test]
 fn argument_diagnostics_require_one_live_import_and_plain_signature() {
     let root = "file:///fixture/";
     let uri = "file:///fixture/User.vue";
