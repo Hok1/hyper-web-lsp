@@ -54,6 +54,8 @@ fn auto(){
  let changed=apply_edits(&body,&[replace.clone(),imports[0].clone()]).unwrap();
  assert!(changed.contains(&format!("import {{ {wanted} }} from '@/api/system/user';")));
  assert!(changed.contains(&format!("{wanted}(proxy.")));
+ let restored=changed.replacen(&imports[0].insert,"",1).replace(&format!("{wanted}(proxy."),"listUs(proxy.");
+ assert_eq!(restored,body.as_ref());
  r.status.clone()},|r|r.status.clone());
  let s=rt.cache_stats().unwrap();eprintln!("AUTO {phase} parses={} hits={} writes={} peak={}",web.parses(),s.hits,s.writes,budget.peak());
  if phase>0 {assert_eq!(web.parses(),(phase-1) as usize);assert_eq!(s.writes,u64::from(phase-1));}
