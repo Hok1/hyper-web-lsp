@@ -26,7 +26,7 @@ Release shared 全库峰值工作集中位数从 15,462,400 降至 10,747,904。
 
 ## 复测
 
-[测量程序](../examples/routes_probe.rs) 以 H1 Routes、query "/"、每页 200、上限 601 查询，逐条核对身份并按会话回读。用内存 Saved 更改 listUser 路径，未写入样本。没有 Desktop 路径映射复核、跨语言匹配、前端调度或渲染。--rows 用于本机逐项比较，含本机 URI，请勿外发。峰值由 PowerShell 7 读取 PeakWorkingSet64。SDK 可拉取后可使用下面的锁定方式。此次使用本地快照的离线命令省略 --locked。
+[测量程序](../examples/routes_probe.rs) 以 H1 Routes、query "/"、每页 200 查询（历史探针曾对 601 条设置断言，当前跟随游标至末页），逐条核对身份并按会话回读。用内存 Saved 更改 listUser 路径，未写入样本。没有 Desktop 路径映射复核、跨语言匹配、前端调度或渲染。--rows 用于本机逐项比较，含本机 URI，请勿外发。峰值由 PowerShell 7 读取 PeakWorkingSet64。SDK 可拉取后可使用下面的锁定方式。此次使用本地快照的离线命令省略 --locked。
 
 ```powershell
 cargo build --offline --locked -j1 --example routes_probe
@@ -36,3 +36,5 @@ cargo build --release --offline --locked -j1 --example routes_probe
 ```
 
 先用 tests/shared_web.rs 复现 4 次解析而预期 2 次，修改后通过。按阶段二的临时单目标方式串行复核默认配置 66/66，含若依 23 个准确直达和两个无目标 Partial。cargo fmt --all -- --check 与 cargo clippy --offline -j1 --lib --test shared_web --example routes_probe -- -D warnings 通过。未重跑可选 SQLite 及全量压力测试。
+
+[当前 Windows G2 全量验收清单](g2/full-routes.md)区分混合快照、前端目录和公开样本。

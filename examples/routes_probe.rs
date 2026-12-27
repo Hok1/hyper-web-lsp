@@ -72,7 +72,6 @@ fn query(p: &WebProvider, h: &Handle) -> (Vec<Route>, Option<String>, usize) {
             assert_eq!(route.revision, r.revision);
             h.read("S1", &route.uri).unwrap();
             if route.path.contains('/') {
-                assert!(facts.len() < 601, "fixture would truncate");
                 facts.push(route);
             }
         }
@@ -134,6 +133,25 @@ fn main() {
     let read_us = start.elapsed().as_micros();
     let count = files.len();
     assert_ne!(count, 0);
+    if group == "full" {
+        let frontend = base.join("RuoYi-Vue3/").unwrap();
+        let mut composition = (0, 0, 0);
+        for uri in files.keys() {
+            if uri.starts_with(frontend.as_str()) && uri.ends_with(".js") {
+                composition.0 += 1;
+            } else if uri.starts_with(frontend.as_str()) && uri.ends_with(".vue") {
+                composition.1 += 1;
+            } else if let Some(relative) = uri.strip_prefix(base.as_str())
+                && !relative.contains('/')
+                && relative.ends_with(".ts")
+            {
+                composition.2 += 1;
+            } else {
+                panic!("unexpected source in the fixed mixed snapshot");
+            }
+        }
+        assert_eq!(composition, (69, 96, 1));
+    }
     let api = base
         .join(if group == "sample" {
             "src/api/system/user.js"
@@ -215,6 +233,13 @@ fn main() {
     assert_eq!(signature(&first), signature(&hot));
     if group == "full" {
         assert_eq!(count, 166);
+        assert_eq!(
+            first
+                .iter()
+                .filter(|f| f.confidence == Confidence::Exact)
+                .count(),
+            81
+        );
         assert_eq!(first.len(), 121);
     }
     if group == "sample" {
@@ -249,10 +274,6 @@ fn main() {
                 .any(|f| f.uri == api && f.path == "/system/user/list")
         );
     }
-    if args.get(4).is_some_and(|v| v == "--rows") {
-        println!("{}", serde_json::to_string(&first).unwrap());
-        return;
-    }
     let retained = shared.as_ref().map(|_| budget.in_use());
     provider.release(&h, None, "probe");
     #[cfg(all(windows, feature = "persistent"))]
@@ -266,16 +287,21 @@ fn main() {
     let peak = shared.as_ref().map(|_| budget.peak());
     drop((h, provider, shared));
     assert_eq!(budget.in_use(), 0);
-    println!(
-        "{}",
-        json!({
-            "mode":mode,"group":group,"files":count,"routes":first.len(),"pages":pages,
-            "reason":reason,"signature":format!("{:016x}",signature(&first)),
-            "read_us":read_us,"attach_us":attach_us,"cold_us":cold_us,"hot_us":hot_us,
-            "update_us":update_us,"parses":[cold_parses,hot_parses,final_parses],
-            "disk":stats,"shared_peak_lease":peak,"shared_retained":retained
-        })
-    );
+    if args.get(4).is_some_and(|v| v == "--rows") {
+        println!("{}", serde_json::to_string(&first).unwrap());
+        return;
+    }
+    let mut report = json!({
+        "mode":mode,"group":group,"files":count,"routes":first.len(),"pages":pages,
+        "reason":reason,"signature":format!("{:016x}",signature(&first)),
+        "read_us":read_us,"attach_us":attach_us,"cold_us":cold_us,"hot_us":hot_us,
+        "update_us":update_us,"parses":[cold_parses,hot_parses,final_parses],
+        "disk":stats,"shared_peak_lease":peak,"shared_retained":retained
+    });
+    if args.get(5).is_some_and(|v| v == "--facts") {
+        report["facts"] = serde_json::to_value(&first).unwrap();
+    }
+    println!("{report}");
     if args.get(4).is_some_and(|v| v == "--hold") {
         io::stdout().flush().unwrap();
         io::stdin().read_line(&mut String::new()).unwrap();
