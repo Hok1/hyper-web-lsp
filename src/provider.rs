@@ -346,6 +346,7 @@ impl WebProvider {
                 path.as_str(),
                 "tsconfig.json" | "package.json" | "pnpm-workspace.yaml"
             ) && !path.ends_with("/package.json")
+                && !path.ends_with("/tsconfig.json")
                 && !matches!(
                     path.rsplit('.').next(),
                     Some("ts" | "js" | "vue" | "tsx" | "jsx")

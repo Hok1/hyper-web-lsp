@@ -1542,3 +1542,90 @@ fn elastic_dense_batch_restores_every_declaration() {
     assert_eq!(budget.in_use(), 0);
     std::fs::remove_dir_all(dir).unwrap();
 }
+#[test]
+fn nested_vite_uses_only_the_importers_nearest_authorized_mapping() {
+    use hyper_lsp_core::editor::{Action, Editor, Entry};
+    let config = "import { defineConfig } from 'vite'; import path from 'path'; export default defineConfig({resolve:{alias:{'@':path.resolve(__dirname,'./src')}}})";
+    let rt = Runtime::new("W", ROOT, Arc::new(Budget::new(24_000_000))).unwrap();
+    let web = WebAnalysis::install(&rt, ROOT, 2_000_000).unwrap();
+    let (p, h) = connect(&rt, &web, "A");
+    let page = "RuoYi-Vue3/src/views/system/user/index.vue";
+    let api = "RuoYi-Vue3/src/api/system/user.js";
+    let cfg = "RuoYi-Vue3/vite.config.js";
+    let js = include_str!("fixtures/ruoyi/src/api/system/user.js");
+    rt.apply(&[
+        put(
+            page,
+            include_str!("fixtures/ruoyi/src/views/system/user/index.vue"),
+        ),
+        put(api, js),
+        put("other/vite.config.js", config),
+        put("other/src/api/system/user.js", js),
+        put("src/api/system/user.js", js),
+    ])
+    .unwrap();
+    let doc = Document {
+        uri: format!("{ROOT}{page}"),
+        version: 1,
+    };
+    let editor = Editor::new(&h, "A", &|| 1, Some(&p));
+    let site = Position {
+        line: 247,
+        character: 4,
+    };
+    let c = Cancellation::default();
+    let check = |resolved: bool| {
+        let q:Request=serde_json::from_value(json!({"contract":"H1","workspaceId":"W","revision":h.revision(),"requestId":"def","sessionId":"A","operation":"definition","document":doc,"position":site})).unwrap();
+        let nav = collect(&p, &h, &q, &c);
+        let hover = editor.run(
+            editor.query("nested", Some(doc.clone()), Action::Hover(site), 10),
+            &c,
+        );
+        if resolved {
+            let target = nav.direct(&q).expect("nested listUser");
+            assert_eq!(target.uri, format!("{ROOT}{api}"));
+            assert!(
+                matches!(&hover.items[..],[Entry::Hover{source,..}] if source.document.uri==target.uri&&source.range==target.range)
+            );
+        } else {
+            assert!(nav.items.is_empty() && hover.items.is_empty());
+            assert_eq!(nav.status, Status::Partial);
+        }
+    };
+    check(false);
+    rt.apply(&[put(cfg, config)]).unwrap();
+    check(true);
+    let count = web.parses();
+    check(true);
+    assert_eq!(count, web.parses());
+    rt.apply(&[put("vite.config.js", config)]).unwrap();
+    check(true);
+    for bad in [
+        "export default makeConfig()",
+        "{",
+        &config.replace("./src", "../src"),
+    ] {
+        rt.apply(&[put(cfg, bad)]).unwrap();
+        check(false);
+    }
+    rt.apply(&[put(cfg, config), put("RuoYi-Vue3/vite.config.ts", config)])
+        .unwrap();
+    check(false);
+    rt.apply(&[Change::Deleted {
+        uri: format!("{ROOT}RuoYi-Vue3/vite.config.ts"),
+    }])
+    .unwrap();
+    check(true);
+    rt.apply(&[put("RuoYi-Vue3/tsconfig.json", "{")]).unwrap();
+    check(false);
+    rt.apply(&[Change::Deleted {
+        uri: format!("{ROOT}RuoYi-Vue3/tsconfig.json"),
+    }])
+    .unwrap();
+    check(true);
+    rt.apply(&[Change::Deleted {
+        uri: format!("{ROOT}{api}"),
+    }])
+    .unwrap();
+    check(false);
+}
