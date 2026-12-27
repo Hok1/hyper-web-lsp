@@ -1,0 +1,89 @@
+name: Web production 165-source acceptance
+on:
+  push:
+    branches: [bench/prod-70]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 0baa23c50960f2e1fde13b5c053aa698684760ed
+          path: web
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: yangzongzhuan/RuoYi-Vue3
+          ref: 2bdbc4b845194759001237fe0a0472509a057e52
+          path: frontend
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 47a3f98e0d247928e50ba8971375db585dafc778
+          path: old
+          persist-credentials: false
+      - name: Verify public source list and prepare only Web test drivers
+        id: inputs
+        shell: pwsh
+        run: |
+          if ((git -C web rev-parse HEAD) -ne '0baa23c50960f2e1fde13b5c053aa698684760ed' -or (git -C frontend rev-parse HEAD) -ne '2bdbc4b845194759001237fe0a0472509a057e52') { throw 'checkout' }
+          $src=git -C frontend -c core.quotePath=false ls-files -- '*.js' '*.vue' '*.ts' '*.tsx' '*.jsx'
+          if ($src.Count -ne 165 -or @($src -match '\.js$').Count -ne 69 -or @($src -match '\.vue$').Count -ne 96) {throw 'unexpected inventory'}
+          ($src + 'package.json') | Set-Content inputs.txt -Encoding utf8NoBOM
+          Write-Host (git -C frontend rev-parse 'HEAD^{tree}') (Get-FileHash inputs.txt).Hash
+          Copy-Item *.rs web/tests
+          Copy-Item *.rs old/tests
+          "CARGO_TARGET_DIR=$env:RUNNER_TEMP/cargo-ab" >> $env:GITHUB_ENV
+          # Same route probe and gates, with only the sample count and input root adjusted.
+          (Get-Content web/examples/routes_probe.rs -Raw).Replace('assert_eq!(count, 4);','assert_eq!(count, 165);') | Set-Content web/examples/full_probe.rs -Encoding utf8NoBOM
+          git -C web diff --exit-code
+          git -C frontend diff --exit-code
+      - name: Build first-party Web tests only
+        working-directory: web
+        run: cargo fetch --locked
+      - name: Release Web binding and editor acceptance
+        working-directory: web
+        run: |
+          foreach ($pin in 'old','web') {
+            Push-Location "../$pin"
+            if ($pin -eq 'old') { $env:CARGO_TARGET_DIR="$env:RUNNER_TEMP/cargo-old" } else { $env:CARGO_TARGET_DIR="$env:RUNNER_TEMP/cargo-ab" }
+            Write-Host "PIN" (git rev-parse HEAD)
+            $env:TMP=$env:TEMP=(New-Item -ItemType Directory "$env:RUNNER_TEMP/g2-$pin").FullName
+            cargo fetch --locked
+            if ($LASTEXITCODE) {throw 'fetch'}
+            cargo test --release --locked --offline --features persistent --test full_g2 --test manifest_triplet --test g2 -- --nocapture --test-threads=1
+            if ($LASTEXITCODE) {throw 'test'}
+            Pop-Location
+          }
+      - name: Compare six route modes and process working sets
+        if: always() && !cancelled() && steps.inputs.outcome == 'success'
+        working-directory: web
+        shell: pwsh
+        run: |
+          cargo build --release --locked --offline --features persistent --example full_probe
+          if ($LASTEXITCODE) {throw 'build'}
+          $root='../frontend'
+          $env:WEB_PROBE_CACHE=(New-Item -ItemType Directory "$env:RUNNER_TEMP/g2-165").FullName
+          $baseline=$null
+          foreach ($stage in 'legacy','shared','manifest','cached','switch','manifest-cached','cached-edit'){
+            $mode=if($stage -eq 'switch'){'manifest-cached'}else{$stage}
+            $row=./scripts/routes-probe.ps1 -Root $root -Executable "$env:CARGO_TARGET_DIR/release/examples/full_probe.exe" -Groups sample -Modes $mode -Rounds 1 -IncludeFacts | ConvertFrom-Json -AsHashtable
+            if($row.files -ne 165 -or $row.routes -ne 120 -or $row.facts.Count -ne 120 -or $row.reason -ne 'dynamic route or method'){throw 'coverage'}
+            $facts=foreach($item in $row.facts){$item.Remove('revision');ConvertTo-Json -InputObject $item -Depth 8 -Compress}
+            $row['exact']=@($row.facts|Where-Object confidence -eq 'exact').Count
+            $row.Remove('facts')
+            Write-Host "Full165 $stage" (ConvertTo-Json -InputObject $row -Depth 6 -Compress)
+            if ($null -eq $baseline){$baseline=$facts}
+            if (($facts -join '|') -cne ($baseline -join '|') -or $row.exact -ne 80) {throw 'different routes'}
+            if ($row.parses[0] -ne $row.parses[1]) {throw 'hot miss'}
+            if ($stage -eq 'cached' -and ($row.disk.hits -ne 0 -or $row.disk.writes -ne 26)) {throw 'cold'}
+            if ($stage -eq 'switch' -and ($row.disk.writes -ne 1 -or $row.parses[0] -ne 1)) {throw 'unexpected first-use coverage'}
+            if ($stage -in 'manifest-cached','cached-edit' -and ($row.disk.hits -lt 1 -or $row.parses[0] -ne 0)) {throw 'reopen'}
+            if ($stage -in 'shared','cached-edit' -and ($row.parses[2]-$row.parses[1]) -ne 1) {throw 'edit'}
+          }
+          git -C ../frontend diff --exit-code
