@@ -133,6 +133,25 @@ fn main() {
     let read_us = start.elapsed().as_micros();
     let count = files.len();
     assert_ne!(count, 0);
+    if group == "full" {
+        let frontend = base.join("RuoYi-Vue3/").unwrap();
+        let mut composition = (0, 0, 0);
+        for uri in files.keys() {
+            if uri.starts_with(frontend.as_str()) && uri.ends_with(".js") {
+                composition.0 += 1;
+            } else if uri.starts_with(frontend.as_str()) && uri.ends_with(".vue") {
+                composition.1 += 1;
+            } else if let Some(relative) = uri.strip_prefix(base.as_str())
+                && !relative.contains('/')
+                && relative.ends_with(".ts")
+            {
+                composition.2 += 1;
+            } else {
+                panic!("unexpected source in the fixed mixed snapshot");
+            }
+        }
+        assert_eq!(composition, (69, 96, 1));
+    }
     let api = base
         .join(if group == "sample" {
             "src/api/system/user.js"

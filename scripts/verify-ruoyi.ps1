@@ -27,6 +27,9 @@ try {
         foreach ($mode in 'legacy','shared','manifest','cached','manifest-cached','cached-edit') {
             $json = & "$PSScriptRoot/routes-probe.ps1" -Root $rootDir.FullName -Executable $Executable -Groups $Group -Modes $mode -Rounds 1 -IncludeFacts
             $row = ConvertFrom-Json -InputObject $json -AsHashtable
+            if ($row.group -ne $Group -or $row.mode -ne $mode -or $row.peak_working_set -le 0) {
+                throw "Missing process evidence for $mode round $round"
+            }
             if ($row.files -ne $expectedFiles -or $row.routes -ne $expectedRoutes -or
                 $row.facts.Count -ne $expectedRoutes -or [string]::IsNullOrWhiteSpace($row.reason)) {
                 throw "Coverage or Partial reason mismatch in $mode round $round"
@@ -40,6 +43,8 @@ try {
             for ($i=0; $i -lt $facts.Count; $i++) {
                 if ($baseline[$i] -cne $facts[$i]) { throw "Route $i differs in $mode round $round" }
             }
+            $row['exact'] = @($row.facts | Where-Object confidence -eq 'exact').Count
+            $row['inferred'] = @($row.facts | Where-Object confidence -eq 'inferred').Count
             $row.Remove('facts')
             if ($mode -in 'shared','cached','manifest-cached','cached-edit') {
                 if ($row.parses[0] -ne $row.parses[1]) { throw "Hot parse in $mode" }

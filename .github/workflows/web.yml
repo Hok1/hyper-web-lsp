@@ -20,18 +20,7 @@ jobs:
       - run: cargo test --workspace --features persistent --locked --offline
       - name: Record RuoYi shared provider timings and leases
         run: cargo test --locked --offline --features persistent --test shared_web ruoyi_user_flow_across_shared_provider_surfaces -- --exact --nocapture
-      - name: Compare public RuoYi routes across process boundaries
-        shell: pwsh
-        run: |
-          $env:WEB_PROBE_CACHE = (New-Item -ItemType Directory "$env:RUNNER_TEMP/web-probe").FullName
-          $runs = foreach ($mode in 'legacy','shared','cached','cached-edit') {
-            $line = cargo run --example routes_probe --features persistent --locked --offline -- tests/fixtures/ruoyi $mode sample
-            if ($LASTEXITCODE) { exit $LASTEXITCODE }
-            Write-Host $line
-            $line | ConvertFrom-Json
-          }
-          if (($runs.signature | Sort-Object -Unique).Count -ne 1) { throw 'route drift' }
-          if ($runs[3].disk.hits -lt 1 -or $runs[3].parses[0] -ne 0 -or $runs[3].parses[2] -ne 1) { throw 'cache regression' }
+      - run: cargo build --example routes_probe --features persistent --locked --offline
       - name: Verify the probe follows all cursors beyond 601 routes
         shell: pwsh
         run: |
