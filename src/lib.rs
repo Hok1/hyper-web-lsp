@@ -228,7 +228,7 @@ pub struct Project {
     root: Url,
     files: BTreeMap<String, std::sync::Arc<File>>,
     texts: BTreeMap<String, std::sync::Arc<str>>,
-    config: Value,
+    configs: BTreeMap<String, Value>,
 }
 impl Default for Project {
     fn default() -> Self {
@@ -241,7 +241,7 @@ impl Default for Project {
             root: Url::parse("file:///fixture/").unwrap(),
             files: BTreeMap::new(),
             texts: BTreeMap::new(),
-            config: Value::Null,
+            configs: BTreeMap::new(),
         }
     }
 }
@@ -289,18 +289,9 @@ impl Project {
                 .insert(dir.into(), serde_json::from_str(s).unwrap_or_default());
             return;
         }
-        if path == "tsconfig.json" {
-            self.config = config::tsconfig(s);
-            // Null is reserved for an absent file. An invalid explicit
-            // configuration must not silently enable another resolver.
-            if self.config.is_null() {
-                self.config = json!({});
-            }
-            return;
-        }
-        // Nested TypeScript projects are boundaries, not root configuration.
-        if path.ends_with("/tsconfig.json") {
-            self.files.insert(path.into(), Default::default());
+        if path.rsplit('/').next() == Some("tsconfig.json") {
+            // Presence, even when malformed, prevents fallback to an ancestor.
+            self.configs.insert(path.into(), config::tsconfig(s));
             return;
         }
         let mut f = File::default();
@@ -364,7 +355,7 @@ impl Project {
     }
     // Walk only the importing module's ancestors. A nearer unsupported
     // configuration blocks fallback even if a parent also has a matching file.
-    fn vite_owner(&self, path: &str, available: Option<&BTreeSet<String>>) -> Option<String> {
+    fn alias_owner(&self, path: &str, available: Option<&BTreeSet<String>>) -> Option<String> {
         let exists =
             |key: &str| self.files.contains_key(key) || available.is_some_and(|a| a.contains(key));
         let mut prefix = path;
@@ -372,9 +363,11 @@ impl Project {
             prefix = prefix
                 .rsplit_once('/')
                 .map_or("", |(dir, _)| &prefix[..dir.len() + 1]);
-            if exists(&format!("{prefix}tsconfig.json"))
-                || exists(&format!("{prefix}vite.config.ts"))
-            {
+            let ts = format!("{prefix}tsconfig.json");
+            if self.configs.contains_key(&ts) || exists(&ts) {
+                return Some(ts);
+            }
+            if exists(&format!("{prefix}vite.config.ts")) {
                 return None;
             }
             let key = format!("{prefix}vite.config.js");
@@ -399,63 +392,69 @@ impl Project {
                 path.rsplit_once('/')
                     .map_or(String::new(), |(d, _)| format!("{d}/"))
             ))
-        } else if let Some(map) = self.config["compilerOptions"]["paths"].as_object() {
-            for (key, arr) in map {
-                if let Some(tail) = key
-                    .strip_suffix('*')
-                    .and_then(|k| spec.strip_prefix(k))
-                    .or_else(|| (key == spec).then_some(""))
-                {
-                    for v in arr
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(Value::as_str)
-                    {
-                        let base = self.config["compilerOptions"]["baseUrl"]
-                            .as_str()
-                            .unwrap_or(".");
-                        paths.push(format!("{base}/{}", v.replace('*', tail)))
+        } else if let Some(owner) = self.alias_owner(path, available) {
+            if let Some(dir) = owner.strip_suffix("tsconfig.json") {
+                let Some(config) = self.configs.get(&owner) else {
+                    return vec![];
+                };
+                if let Some(map) = config["compilerOptions"]["paths"].as_object() {
+                    for (key, arr) in map {
+                        if let Some(tail) = key
+                            .strip_suffix('*')
+                            .and_then(|k| spec.strip_prefix(k))
+                            .or_else(|| (key == spec).then_some(""))
+                        {
+                            for v in arr
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .filter_map(Value::as_str)
+                            {
+                                let base =
+                                    config["compilerOptions"]["baseUrl"].as_str().unwrap_or(".");
+                                let target = v.replace('*', tail);
+                                if [base, target.as_str()].iter().any(|p| {
+                                    p.starts_with('/') || p.contains(['\\', ':', '?', '#', '%'])
+                                }) {
+                                    return vec![];
+                                }
+                                paths.push(format!("{dir}{base}/{target}"))
+                            }
+                        }
                     }
                 }
+            } else if let Some(tail) = spec.strip_prefix("@/") {
+                let Some(alias) = self.files.get(&owner).and_then(|f| f.vite_alias.as_ref()) else {
+                    return vec![];
+                };
+                let dir = format!("{}{alias}", owner.strip_suffix("vite.config.js").unwrap());
+                if tail.contains(['\\', ':', '?', '#', '%'])
+                    || tail.split('/').any(|part| matches!(part, "" | "." | ".."))
+                {
+                    return vec![];
+                }
+                let candidates: Vec<_> = [
+                    "",
+                    ".ts",
+                    ".tsx",
+                    ".js",
+                    ".jsx",
+                    ".vue",
+                    ".d.ts",
+                    "/index.ts",
+                    "/index.js",
+                    "/index.vue",
+                ]
+                .into_iter()
+                .map(|suffix| format!("{dir}/{tail}{suffix}"))
+                .filter(|p| self.files.contains_key(p) || available.is_some_and(|a| a.contains(p)))
+                .collect();
+                return if candidates.len() == 1 {
+                    candidates
+                } else {
+                    vec![]
+                };
             }
-        }
-        if self.config.is_null()
-            && let Some(tail) = spec.strip_prefix("@/")
-        {
-            let Some(owner) = self.vite_owner(path, available) else {
-                return vec![];
-            };
-            let Some(alias) = self.files.get(&owner).and_then(|f| f.vite_alias.as_ref()) else {
-                return vec![];
-            };
-            let dir = format!("{}{alias}", owner.strip_suffix("vite.config.js").unwrap());
-            if tail.contains(['\\', ':', '?', '#', '%'])
-                || tail.split('/').any(|part| matches!(part, "" | "." | ".."))
-            {
-                return vec![];
-            }
-            let candidates: Vec<_> = [
-                "",
-                ".ts",
-                ".tsx",
-                ".js",
-                ".jsx",
-                ".vue",
-                ".d.ts",
-                "/index.ts",
-                "/index.js",
-                "/index.vue",
-            ]
-            .into_iter()
-            .map(|suffix| format!("{dir}/{tail}{suffix}"))
-            .filter(|p| self.files.contains_key(p) || available.is_some_and(|a| a.contains(p)))
-            .collect();
-            return if candidates.len() == 1 {
-                candidates
-            } else {
-                vec![]
-            };
         }
         if paths.is_empty() && !spec.starts_with('.') {
             let mut package_found = false;

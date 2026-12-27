@@ -1616,6 +1616,13 @@ fn nested_vite_uses_only_the_importers_nearest_authorized_mapping() {
     }])
     .unwrap();
     check(true);
+    let paths = r#"{"compilerOptions":{"baseUrl":".","paths":{"@/*":["src/*"]}}}"#;
+    rt.apply(&[
+        put("tsconfig.json", paths),
+        put("RuoYi-Vue3/tsconfig.json", paths),
+    ])
+    .unwrap();
+    check(true);
     rt.apply(&[put("RuoYi-Vue3/tsconfig.json", "{")]).unwrap();
     check(false);
     rt.apply(&[Change::Deleted {
