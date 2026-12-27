@@ -643,6 +643,94 @@ fn reopened_config_rebinds_without_reusing_old_edges() {
 }
 
 #[test]
+fn ruoyi_static_vite_alias_tracks_authorized_config() {
+    use hyper_lsp_core::editor::{Action, Editor, Entry};
+    let config = r#"import { defineConfig, loadEnv } from 'vite'
+import path from 'path'
+export default defineConfig(({ mode, command }) => {
+ const env = loadEnv(mode, process.cwd())
+ return {plugins: makePlugins(env),resolve:{alias:{'~':path.resolve(__dirname,'./'),
+ // static root alias
+ '@':path.resolve(__dirname,'./src')
+ }}}
+})"#;
+    let rt = Runtime::new("W", ROOT, Arc::new(Budget::new(24_000_000))).unwrap();
+    let web = WebAnalysis::install(&rt, ROOT, 2_000_000).unwrap();
+    let (p, h) = connect(&rt, &web, "A");
+    let page = "src/views/system/user/index.vue";
+    let api = "src/api/system/user.js";
+    let text = include_str!("fixtures/ruoyi/src/views/system/user/index.vue");
+    let js = include_str!("fixtures/ruoyi/src/api/system/user.js");
+    rt.apply(&[put(page, text), put(api, js), put("vite.config.js", config)])
+        .unwrap();
+    let editor = Editor::new(&h, "A", &|| 1, Some(&p));
+    let doc = Document {
+        uri: format!("{ROOT}{page}"),
+        version: 1,
+    };
+    let site = Position {
+        line: 247,
+        character: 4,
+    };
+    let c = Cancellation::default();
+    let ticket = || editor.query("hover", Some(doc.clone()), Action::Hover(site), 10);
+    let check = |resolved: bool| {
+        let q:Request=serde_json::from_value(json!({"contract":"H1","workspaceId":"W","revision":h.revision(),"requestId":"def","sessionId":"A","operation":"definition","document":doc,"position":site})).unwrap();
+        let nav = collect(&p, &h, &q, &c);
+        let hover = editor.run(ticket(), &c);
+        if resolved {
+            let target = nav
+                .direct(&q)
+                .expect("Vite mapping should resolve listUser");
+            assert_eq!(target.uri, format!("{ROOT}{api}"));
+            assert!(
+                matches!(&hover.items[..],[Entry::Hover{source,..}] if source.document.uri==target.uri&&source.range==target.range)
+            );
+        } else {
+            assert!(nav.items.is_empty() && hover.items.is_empty());
+            assert_eq!(nav.status, Status::Partial);
+        }
+    };
+    check(true);
+    let old = ticket();
+    let parses = web.parses();
+    check(true);
+    assert_eq!(web.parses(), parses);
+    for bad in [
+        config.replace("'./src'", "process.env.DIR"),
+        config.replace("'./src'", "'../src'"),
+        config.replace("from 'path'", "from './fake'"),
+        config.replace("const env", "const path=other; const env"),
+        config.replace("return {", "return {...dynamic,"),
+        config.replace("return {", "if(mode) return {};return {"),
+        config.replace("'@':", "'@':'wrong','@':"),
+        config.replace("'@':", "...other,'@':"),
+        config.replace("'@':", "[key]:"),
+        format!("/*{config}*/"),
+    ] {
+        rt.apply(&[put("vite.config.js", &bad)]).unwrap();
+        check(false);
+    }
+    assert_eq!(editor.run(old, &c).status, Status::Stale);
+    rt.apply(&[
+        put("vite.config.js", config),
+        put("src/api/system/user.ts", "export function listUser(){}"),
+    ])
+    .unwrap();
+    check(false);
+    rt.apply(&[Change::Deleted {
+        uri: format!("{ROOT}src/api/system/user.ts"),
+    }])
+    .unwrap();
+    check(true);
+    rt.apply(&[Change::Deleted {
+        uri: format!("{ROOT}vite.config.js"),
+    }])
+    .unwrap();
+    check(false);
+}
+
+#[test]
 fn ruoyi_user_flow_across_shared_provider_surfaces() {
     use hyper_lsp_core::editor::{Action, Editor, Entry};
     const API: &str = "src/api/system/user.js";
