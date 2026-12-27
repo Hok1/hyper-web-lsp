@@ -84,6 +84,13 @@ fn scan(
         clients.finish(f, s, base, cancel);
     }
 }
+// Only a direct modifier token makes the declaration type-only. A named
+// identifier spelled `type` may instead be a runtime import or export.
+fn type_only(node: Node) -> bool {
+    node.children(&mut node.walk())
+        .any(|child| child.kind() == "type" && !child.is_named())
+}
+
 fn scan_node(f: &mut File, n: Node, s: &str, base: usize) {
     let text = |x: Node| &s[x.byte_range()];
     let field = |key| n.child_by_field_name(key);
@@ -141,6 +148,9 @@ fn scan_node(f: &mut File, n: Node, s: &str, base: usize) {
             if let Some(id) = n.named_child(0).filter(|x| x.kind() == "identifier")
                 && let Some(src) = n.parent().and_then(|a| a.child_by_field_name("source"))
             {
+                if n.parent().is_some_and(type_only) {
+                    f.type_imports.insert(text(id).into());
+                }
                 f.imports.insert(
                     text(id).into(),
                     (text(src).trim_matches(['\'', '"']).into(), "default".into()),
@@ -154,7 +164,7 @@ fn scan_node(f: &mut File, n: Node, s: &str, base: usize) {
                 a = parent;
             }
             if let (Some(src), Some(name)) = (a.child_by_field_name("source"), field("name")) {
-                if text(a).starts_with("import type ") || text(n).starts_with("type ") {
+                if type_only(a) || type_only(n) {
                     f.type_imports
                         .insert(text(field("alias").unwrap_or(name)).into());
                 }
