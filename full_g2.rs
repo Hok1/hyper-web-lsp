@@ -39,7 +39,7 @@ fn measure(){
  let x=r.direct(&q).unwrap();assert_eq!(x.uri,api.uri);assert_eq!(x.range.start,Position{line:4,character:16});
  let (counts,unique,files)=hyper_web_lsp::tally::take();let stats=rt.cache_stats().ok().map(|s|(s.hits,s.writes));
  eprintln!("DEF {trial} {phase} {i} {us} {:?} {counts:?} {unique} {files} {stats:?} {}",hyper_web_lsp::perf::take(),budget.peak());
- assert_eq!(unique,counts.iter().sum::<usize>());assert_eq!(files,if i==1||phase==3{0}else if phase==4{1}else{165});
+ assert_eq!(unique,counts.iter().sum::<usize>());assert_eq!(files,if i==1||phase==3{0}else if phase==4{1}else{164});assert_eq!(hyper_web_lsp::tally::files(),if i==1||phase==3{0}else if phase==4{1}else{165});
  }
  p.release(&h,None,"done");drop((h,p,rt));assert_eq!(budget.in_use(),0);
  }}}

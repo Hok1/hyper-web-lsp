@@ -64,7 +64,7 @@ jobs:
           }
           """)
           patch('provider/shared_web',
-          ('let view = hosted::parse(', 'let t=crate::perf::start(0);let view = hosted::parse('),
+          ('let view = hosted::parse(', 'crate::tally::extract(uri);let t=crate::perf::start(0);let view = hosted::parse('),
           ('serde_json::to_writer(out','drop(t);let _t=crate::perf::start(1);serde_json::to_writer(out'),
           ('let data = self.facts(h, session, uri, c)?;', 'crate::perf::FACT.store(true,std::sync::atomic::Ordering::Relaxed);let t=crate::perf::start(2);let data = self.facts(h, session, uri, c)?;drop(t);crate::perf::FACT.store(false,std::sync::atomic::Ordering::Relaxed);let _t=crate::perf::start(3);'))
           patch('provider/shared_web',('h.read_with_facts(session','let _t=crate::perf::start(4);h.read_with_facts(session'),('let (file, _): (crate::File,','let _t=crate::perf::start(5);let (file, _): (crate::File,'))
@@ -74,6 +74,9 @@ jobs:
            use std::{sync::{LazyLock,Mutex},collections::BTreeSet};
            type Counts=([usize;3],BTreeSet<(String,usize,usize)>,BTreeSet<String>);
            static TOTAL:LazyLock<Mutex<Counts>>=LazyLock::new(Default::default);
+           static FILES:LazyLock<Mutex<BTreeSet<String>>>=LazyLock::new(Default::default);
+           pub fn extract(uri:&str){assert!(FILES.lock().unwrap().insert(uri.into()));}
+           pub fn files()->usize{let mut files=FILES.lock().unwrap();let n=files.len();files.clear();n}
            pub fn note(uri:&str,start:usize,text:&str,i:usize){let mut x=TOTAL.lock().unwrap();x.0[i]+=1;x.1.insert((uri.into(),start,text.len()));x.2.insert(uri.into());}
            pub fn take()->([usize;3],usize,usize){let mut x=TOTAL.lock().unwrap();let out=(x.0,x.1.len(),x.2.len());*x=Default::default();out}
           }
