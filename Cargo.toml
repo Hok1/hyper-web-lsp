@@ -11,7 +11,7 @@ persistent = ["hyper-lsp-core/sqlite"]
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
-hyper-lsp-core = { git = "https://github.com/Hok1/hyper-lsp-core", rev = "ff1690cae0e8c672ab0d1d1867af7501a6a444ce", default-features = false }
+hyper-lsp-core = { git = "https://github.com/Hok1/hyper-lsp-core", rev = "a61d84632ced86834c0f39c17099e01280fedb0c", default-features = false }
 percent-encoding = "2"
 regex = "1"
 serde_json = "1"
