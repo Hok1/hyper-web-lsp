@@ -1,0 +1,51 @@
+name: G2 cached transition 59
+on:
+  push:
+    branches: [bench/g2-transition-59]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  compare:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: cc68bc30dbb5569849a2b1065d2334783d2a7c30
+          persist-credentials: false
+      - name: Verify existing Web CI probes
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ((git rev-parse HEAD:tests/fixtures/ruoyi) -ne '56b8060cf4afe91583b79aaa934228aff8865f5e') { throw 'source mismatch' }
+          foreach($x in @(
+            @{id='52090225950'; v='v31'; sha='4c75c49e659ed9fef78baedbc8a88372c9cb3307'; hash='090076E107703F4FEB47CDE250EFCCE096119E768446BD6A36E5671C15300B9B'},
+            @{id='52093183033'; v='v32'; sha='cc68bc30dbb5569849a2b1065d2334783d2a7c30'; hash='59A0D06824216CCB59324E98434A5299910C89C5580A8E46241404A19A664AC4'}
+          )) {
+            $r=gh run view $x.id --json headSha,conclusion,event,headBranch | ConvertFrom-Json
+            if ($r.headSha -ne $x.sha -or $r.conclusion -ne 'success' -or $r.event -ne 'push' -or $r.headBranch -ne 'main') {throw 'run'}
+            gh run download $x.id -n g2-windows-probe -D $x.v
+            if ($LASTEXITCODE -ne 0 -or (Get-FileHash "$($x.v)/routes_probe.exe").Hash -ne $x.hash) { throw 'binary' }
+            Write-Host $x.v $x.sha $x.hash
+          }
+      - name: Compare authorized snapshots without builds or dependency installation
+        shell: pwsh
+        run: |
+          $env:WEB_PROBE_CACHE=(New-Item -ItemType Directory "$env:RUNNER_TEMP/transition").FullName
+          $baseline=$null
+          foreach($x in @(
+            @('v31','cached',0,2,2,2),
+            @('v32','cached',0,2,2,2),
+            @('v32','manifest-cached',4,0,0,0),
+            @('v32','cached-edit',2,1,0,1)
+          )) {
+            $row=./scripts/routes-probe.ps1 -Root tests/fixtures/ruoyi -Executable "$($x[0])/routes_probe.exe" -Groups sample -Modes $x[1] -Rounds 1 -IncludeFacts | ConvertFrom-Json -AsHashtable
+            if ($row.files -ne 4 -or $row.routes -ne 27 -or $row.facts.Count -ne 27 -or $row.reason -ne 'dynamic route or method') { throw 'coverage' }
+            $facts=foreach($item in $row.facts){$item.Remove('revision');ConvertTo-Json -InputObject $item -Depth 8 -Compress}
+            $row.Remove('facts')
+            Write-Host $x[0] (ConvertTo-Json -InputObject $row -Depth 6 -Compress)
+            if ($null -eq $baseline) { $baseline=$facts }
+            if (($facts -join '|') -cne ($baseline -join '|')) { throw 'facts changed' }
+            if ($row.disk.hits -ne $x[2] -or $row.disk.writes -ne $x[3] -or $row.parses[0] -ne $x[4] -or $row.parses[1] -ne $x[4] -or $row.parses[2] -ne $x[5]) { throw 'cache or parse mismatch' }
+          }
