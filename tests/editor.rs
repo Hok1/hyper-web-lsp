@@ -2313,7 +2313,11 @@ fn ruoyi_unbound_call_and_typed_import_have_source_aligned_edits() {
     ] {
         assert!(ask("src/app.ts", body, "listUs").is_empty());
     }
-    assert!(ask("src/app.ts", "del()", "del").is_empty());
+    // delUser from the real API is valid, the export alias delete is not.
+    assert_eq!(
+        ask("src/app.ts", "del()", "del"),
+        ["import { delUser } from '@/api/system/user';\ndelUser()"]
+    );
 }
 
 #[test]
