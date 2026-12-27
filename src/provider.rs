@@ -250,8 +250,14 @@ impl WebProvider {
             None => (None, h.reserve(cap).map_err(|_| Status::BudgetExceeded)?),
         };
         let mut project = Project::at(self.root.clone().ok_or(Status::Error)?);
-        let mut left = cap;
+        let left = std::cell::Cell::new(cap);
         let mut extra = Vec::new();
+        let mut retain_source = |len| -> std::result::Result<(), Status> {
+            let mut remaining = left.get();
+            extra.extend(source_lease(h, len, &mut remaining)?);
+            left.set(remaining);
+            Ok(())
+        };
         if r.operation == Operation::Routes
             && let Some(page) = self.manifest_routes(h, r, c, cap)?
         {
@@ -332,7 +338,7 @@ impl WebProvider {
                                 return Err(Status::Stale);
                             }
                             // Transfer source accounting before the transient lease drops.
-                            extra.extend(source_lease(h, pair.snapshot.text.len(), &mut left)?);
+                            retain_source(pair.snapshot.text.len())?;
                             let file = WebAnalysis::decode_file(pair.facts.as_slice())?;
                             return load(project, path, uri, pair.snapshot, Some(Ok(file)));
                         }
@@ -353,7 +359,7 @@ impl WebProvider {
                         .snapshot
                         .wrapping_add(self.cursor_key.hash_one((uri, s.version)));
                 }
-                extra.extend(source_lease(h, s.text.len(), &mut left)?);
+                retain_source(s.text.len())?;
                 if defer
                     && !path.ends_with(".json")
                     && !path.ends_with(".yaml")
@@ -366,11 +372,34 @@ impl WebProvider {
             };
         if manifest
             && self.shared.is_some()
-            && r.operation == Operation::Definition
+            && matches!(r.operation, Operation::Definition | Operation::References)
             && r.cursor.is_none()
             && let (Some(doc), Some(pos)) = (&r.document, r.position)
+            && let Some(name) = direct_definition(&mut project, &mut uris, doc, pos, c, &mut read)?
         {
-            direct_definition(&mut project, &mut uris, doc, pos, c, &mut read)?;
+            if r.operation == Operation::Definition {
+                uris.clear();
+            } else if name != "default" {
+                reference_sources(
+                    &mut project,
+                    &mut uris,
+                    &name,
+                    c,
+                    |uri| {
+                        let snap = h
+                            .read(&r.session_id, uri)
+                            .map_err(shared_web::Binding::fact_error)?;
+                        if snap.revision != r.revision {
+                            return Err(Status::Stale);
+                        }
+                        // Only one transient scan is live. Persistent reads
+                        // consume the shared slice separately.
+                        let lease = source_lease(h, snap.text.len(), &mut left.get())?;
+                        Ok((snap.text, lease))
+                    },
+                    &mut read,
+                )?;
+            }
         }
         for uri in uris {
             if c.cancelled() {
@@ -659,7 +688,7 @@ fn direct_definition(
     pos: Position,
     c: &Cancellation,
     mut read: impl FnMut(&mut Project, &str, &str) -> std::result::Result<(), Status>,
-) -> std::result::Result<(), Status> {
+) -> std::result::Result<Option<String>, Status> {
     let path = project.relative(&doc.uri).ok_or(Status::Error)?;
     let mut available = std::collections::BTreeSet::new();
     for uri in &*uris {
@@ -668,18 +697,18 @@ fn direct_definition(
         }
         let key = project.relative(uri).ok_or(Status::Error)?;
         if key.ends_with(".d.ts") {
-            return Ok(());
+            return Ok(None);
         }
         if matches!(
             key.rsplit('.').next(),
             Some("ts" | "tsx" | "js" | "jsx" | "vue")
         ) && !available.insert(key)
         {
-            return Ok(());
+            return Ok(None);
         }
     }
     if !available.contains(&path) {
-        return Ok(());
+        return Ok(None);
     }
     let mut rest = Vec::new();
     for uri in uris.drain(..) {
@@ -710,20 +739,72 @@ fn direct_definition(
             pos.character as usize,
             &mut trace,
         );
-        (trace.required, !trace.incomplete && hits.len() == 1)
+        let name = match hits.as_slice() {
+            [one] if !trace.incomplete => one["name"].as_str().map(str::to_owned),
+            _ => None,
+        };
+        (trace.required, name)
     };
     let (missing, done) = probe(project);
-    if done {
-        uris.clear();
+    if done.is_some() {
+        return Ok(done);
     } else if let Some(key) = missing
         && let Some(i) = uris
             .iter()
             .position(|u| project.relative(u).as_ref() == Some(&key))
     {
         read(project, &key, &uris.remove(i))?;
-        if probe(project).1 {
-            uris.clear();
+        return Ok(probe(project).1);
+    }
+
+    Ok(None)
+}
+
+// A named import (including "as") spells its source name. Changing that
+// spelling across a module boundary requires an export mapping. Star exports
+// can carry it without spelling it, so inspect every possible star as well.
+// Fall back to full resolution if either form can bypass the spelling check.
+fn reference_sources(
+    project: &mut Project,
+    uris: &mut Vec<String>,
+    name: &str,
+    c: &Cancellation,
+    source: impl Fn(&str) -> std::result::Result<(Arc<str>, Option<Lease>), Status>,
+    mut read: impl FnMut(&mut Project, &str, &str) -> std::result::Result<(), Status>,
+) -> std::result::Result<(), Status> {
+    let mut deferred = crate::Project::at(project.root.clone());
+    let absent = Arc::new(crate::File::default());
+    let mut rest = Vec::new();
+    for uri in uris.drain(..) {
+        if c.cancelled() {
+            return Err(Status::Cancelled);
         }
+        let key = project.relative(&uri).ok_or(Status::Error)?;
+        if !matches!(
+            key.rsplit('.').next(),
+            Some("ts" | "tsx" | "js" | "jsx" | "vue")
+        ) {
+            continue;
+        }
+        let (text, lease) = source(&uri)?;
+        if text.contains(name) || text.contains('*') {
+            drop((text, lease));
+            read(project, &key, &uri)?;
+        } else {
+            deferred.record_input(&key, &text);
+            deferred.files.insert(key, absent.clone());
+            rest.push(uri);
+        }
+    }
+    if project.files.iter().any(|(key, f)| {
+        !f.stars.is_empty() || (!f.exports.is_empty() && project.texts[key].contains(name))
+    }) {
+        *uris = rest;
+    } else {
+        // Keep module precedence, conflicts and the exact full cursor digest.
+        // The empty entries are local to this Partial references page.
+        project.snapshot = project.snapshot.wrapping_add(deferred.snapshot);
+        project.files.append(&mut deferred.files);
     }
     Ok(())
 }
