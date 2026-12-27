@@ -5,6 +5,7 @@ use tree_sitter::{Node, Parser};
 
 mod arguments;
 mod handlers;
+mod imports;
 // Persistent identity only, never a trust or integrity check. Frame the four
 // UTF-8 fields explicitly so Rust's Hash encoding and DefaultHasher version
 // cannot change stored keys. FNV-1a 128 with a little-endian u64 byte count.
@@ -894,6 +895,11 @@ impl WebProvider {
         let mut available =
             std::collections::BTreeSet::from([project.relative(uri).ok_or(Status::Error)?]);
 
+        let import_prefix = if let Search::Imports { start, end } = scope {
+            Some(&text[start..end])
+        } else {
+            None
+        };
         let diagnostics = matches!(scope, Search::Diagnostics);
         let check_calls =
             diagnostics && !view.gap && view.scripts.len() == 1 && !view.arguments.0.is_empty();
@@ -921,6 +927,12 @@ impl WebProvider {
                     continue;
                 };
                 if key.split('/').any(|part| part == "node_modules") || other.contains(['?', '#']) {
+                    continue;
+                }
+                if import_prefix.is_some()
+                    && (key == "package.json" || key.ends_with("/package.json"))
+                {
+                    available.insert(key);
                     continue;
                 }
                 if !is_package(&key)
@@ -984,6 +996,9 @@ impl WebProvider {
                 if initial && queue.is_empty() {
                     initial = false;
                     let current = project.relative(uri).ok_or(Status::Error)?;
+                    if import_prefix.is_some() {
+                        continue;
+                    }
                     if diagnostics {
                         for name in view.arguments.0.keys() {
                             if let Some((spec, _)) = view.imports.imports.get(name) {
@@ -1025,7 +1040,7 @@ impl WebProvider {
                     }
                 }
                 let required = !queue.is_empty();
-                if !required && !matches!(scope, Search::Relations) {
+                if !required && import_prefix.is_none() && !matches!(scope, Search::Relations) {
                     break;
                 }
                 let Some(key) = queue.pop_front().or_else(|| reverse.pop_front()) else {
@@ -1039,7 +1054,23 @@ impl WebProvider {
                 {
                     continue;
                 }
+                if import_prefix.is_some()
+                    && !required
+                    && (!matches!(key.rsplit('.').next(), Some("ts" | "tsx" | "js" | "jsx"))
+                        || key.ends_with(".d.ts")
+                        || !imports::same_project(
+                            &project,
+                            &project.relative(uri).ok_or(Status::Error)?,
+                            &key,
+                            &available,
+                        ))
+                {
+                    continue;
+                }
                 let Ok(data) = h.read(&s.session_id, &other) else {
+                    if import_prefix.is_some() {
+                        return Err(Status::Stale);
+                    }
                     if manifest
                         || is_package(&key)
                         || matches!(
@@ -1056,7 +1087,13 @@ impl WebProvider {
                 }
                 // Both supported heritage clauses require literal keywords.
                 // This filter never applies to a referenced module or config.
-                if !required && !data.text.contains("extends") && !data.text.contains("implements")
+                if !required
+                    && match import_prefix {
+                        Some(prefix) => {
+                            !data.text.contains("export") || !data.text.contains(prefix)
+                        }
+                        None => !data.text.contains("extends") && !data.text.contains("implements"),
+                    }
                 {
                     continue;
                 }
@@ -1096,7 +1133,7 @@ impl WebProvider {
                             }),
                         );
                     }
-                    if !required && parsed.heritage.is_empty() {
+                    if !required && import_prefix.is_none() && parsed.heritage.is_empty() {
                         pending.insert(key, other);
                         live.truncate(retained);
                         budget = before;
@@ -1648,6 +1685,7 @@ mod rows {
 }
 
 pub(super) enum Search {
+    Imports { start: usize, end: usize },
     Local,
     Diagnostics,
     Members { at: usize },

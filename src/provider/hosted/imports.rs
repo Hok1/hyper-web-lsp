@@ -1,0 +1,273 @@
+//! On-demand, same-project named imports. Never execute a resolver.
+use super::*;
+use hyper_lsp_core::editor;
+use std::collections::BTreeSet;
+
+#[derive(Clone, Copy)]
+pub(in crate::provider) struct Site {
+    pub start: usize,
+    pub end: usize,
+    pub insert: usize,
+    pub types: bool,
+}
+impl View<'_> {
+    pub(in crate::provider) fn import_site(
+        &self,
+        uri: &str,
+        text: &str,
+        start: usize,
+        end: usize,
+    ) -> Option<Site> {
+        let [(base, tail)] = self.scripts.as_slice() else {
+            return None;
+        };
+        let prefix = &text[start..end];
+        if self.gap
+            || start < *base
+            || end > *tail
+            || prefix.is_empty()
+            || self.imports.imports.contains_key(prefix)
+            || self.rows.iter().any(|row| row.name == prefix)
+            || !prefix.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_' || c == '$')
+        {
+            return None;
+        }
+        let script = &text[*base..*tail];
+        if script.contains("\\u") || script.trim_start().starts_with(['\'', '"', '#']) {
+            return None;
+        }
+        let insert =
+            *base + script.len() - script.trim_start_matches(['\r', '\n', '\u{feff}']).len();
+        // H1 requires disjoint edit starts. At the first byte, include
+        // the import with the replacement instead of overlapping it.
+        if insert > start {
+            return None;
+        }
+        let types = if self
+            .call_at(start, true)
+            .is_some_and(|(a, b, ..)| (*a, *b) == (start, end))
+        {
+            false
+        } else {
+            let line = text[*base..start].rsplit('\n').next()?.trim();
+            let mut parts = line.strip_suffix(':')?.split_whitespace();
+            let name = matches!(parts.next()?, "let" | "const" | "var")
+                && parts
+                    .next()?
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
+                && parts.next().is_none();
+            let typed = uri.ends_with(".ts")
+                || uri.ends_with(".tsx")
+                || (uri.ends_with(".vue")
+                    && text[..*base]
+                        .rsplit_once("<script")
+                        .is_some_and(|(_, tag)| {
+                            tag.split_whitespace().any(|attr| {
+                                matches!(attr.trim_end_matches('>'), "lang='ts'" | "lang=\"ts\"")
+                            })
+                        }));
+            if !typed || !name {
+                return None;
+            }
+            true
+        };
+        Some(Site {
+            start,
+            end,
+            insert,
+            types,
+        })
+    }
+}
+
+fn package<'a>(path: &'a str, available: &BTreeSet<String>) -> &'a str {
+    let mut parent = path;
+    while let Some((dir, _)) = parent.rsplit_once('/') {
+        if available.contains(&format!("{dir}/package.json")) {
+            return dir;
+        }
+        parent = dir;
+    }
+    ""
+}
+pub(super) fn same_project(
+    project: &crate::Project,
+    from: &str,
+    to: &str,
+    available: &BTreeSet<String>,
+) -> bool {
+    package(from, available) == package(to, available)
+        && project.alias_owner(from, Some(available)) == project.alias_owner(to, Some(available))
+}
+
+fn specifier(
+    project: &crate::Project,
+    available: &BTreeSet<String>,
+    from: &str,
+    path: &str,
+) -> Option<String> {
+    let (stem, ext) = path.rsplit_once('.')?;
+    if !matches!(ext, "ts" | "js" | "tsx" | "jsx")
+        || stem.ends_with(".d")
+        || stem.split('/').any(|p| {
+            p.is_empty()
+                || p == "."
+                || p == ".."
+                || !p
+                    .chars()
+                    .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.'))
+        })
+    {
+        return None;
+    }
+    let resolves = |s: &str| matches!(project.candidates(from,s,true,Some(available)).as_slice(),[target] if target==path);
+    // Only use a conventional alias after round-tripping through the
+    // effective config. A directory called src is not proof of an alias.
+    if let Some((_, tail)) = stem
+        .rsplit_once("/src/")
+        .or_else(|| stem.strip_prefix("src/").map(|s| ("", s)))
+    {
+        let alias = format!("@/{tail}");
+        if resolves(&alias) {
+            return Some(alias);
+        }
+    }
+    let mut parent = from.split('/').collect::<Vec<_>>();
+    parent.pop();
+    let target = stem.split('/').collect::<Vec<_>>();
+    let common = parent
+        .iter()
+        .zip(&target)
+        .take_while(|(a, b)| a == b)
+        .count();
+    if common == target.len() {
+        return None;
+    }
+    let mut rel = if common == parent.len() {
+        "./".into()
+    } else {
+        "../".repeat(parent.len() - common)
+    };
+    rel.push_str(&target[common..].join("/"));
+    resolves(&rel).then_some(rel)
+}
+
+impl Site {
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::provider) fn suggestions(
+        self,
+        text: &str,
+        from: &str,
+        others: &BTreeMap<String, (Document, View)>,
+        project: &crate::Project,
+        available: &BTreeSet<String>,
+        c: &Cancellation,
+        emit: &mut impl FnMut(editor::Entry) -> bool,
+    ) {
+        let prefix = &text[self.start..self.end];
+        let modules: Modules = others
+            .iter()
+            .map(|(k, (d, v))| (k.as_str(), (d, v)))
+            .collect();
+        let mut matches: BTreeMap<&str, Option<(String, &Declaration)>> = BTreeMap::new();
+        for (path, (_, v)) in others {
+            if c.cancelled() {
+                return;
+            }
+            if !same_project(project, from, path, available) {
+                continue;
+            }
+            let spec = specifier(project, available, from, path);
+            let names = v
+                .exported
+                .iter()
+                .map(|i| &v.rows[*i].name)
+                .chain(v.imports.exports.keys());
+            for name in names.filter(|n| {
+                n.as_str() != "default"
+                    && n.starts_with(prefix)
+                    && n.len() > prefix.len()
+                    && n.chars()
+                        .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '$')
+            }) {
+                if c.cancelled() {
+                    return;
+                }
+                let found = spec.as_ref().and_then(|spec| {
+                    let (origin, _, row) =
+                        resolve_export(project, &modules, available, from, spec, name, self.types)?;
+                    if !same_project(project, from, &project.relative(&origin.uri)?, available) {
+                        return None;
+                    }
+                    let supported = if self.types {
+                        matches!(row.kind.as_str(), "interface" | "type" | "class")
+                    } else {
+                        row.kind == "function" && row.signature.is_some()
+                    };
+                    supported.then(|| (spec.clone(), row))
+                });
+                matches
+                    .entry(name)
+                    .and_modify(|prev| {
+                        let same = match (&*prev, &found) {
+                            (Some((_, a)), Some((_, b))) => std::ptr::eq(*a, *b),
+                            _ => false,
+                        };
+                        if !same {
+                            *prev = None;
+                        }
+                    })
+                    .or_insert(found);
+            }
+        }
+        let Ok(range) = super::super::editor::span(text, self.start, self.end) else {
+            return;
+        };
+        let Ok(at) = position(text, self.insert) else {
+            return;
+        };
+        let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
+        let modifier = if self.types { " type" } else { "" };
+
+        for (name, found) in matches {
+            let Some((spec, row)) = found else { continue };
+            // Conservative even for hoisted and destructured bindings.
+            if text
+                .split(|ch: char| !ch.is_alphanumeric() && ch != '_' && ch != '$')
+                .any(|word| word == name)
+            {
+                continue;
+            }
+            let statement = format!("import{modifier} {{ {name} }} from '{spec}';{newline}");
+            let (insert, imports) = if self.insert == self.start {
+                (format!("{statement}{name}"), vec![])
+            } else {
+                (
+                    name.into(),
+                    vec![editor::Edit {
+                        range: Range { start: at, end: at },
+                        expected: String::new(),
+                        insert: statement,
+                    }],
+                )
+            };
+            if !emit(editor::Entry::Completion {
+                id: format!("auto:{}:{name}", row.symbol_id),
+                label: name.into(),
+                qualified_name: format!("{spec}::{name}"),
+                kind: row.kind.clone(),
+                type_name: row.return_type.clone(),
+                sort_key: name.into(),
+                replace: editor::Edit {
+                    range,
+                    expected: prefix.into(),
+                    insert,
+                },
+                imports,
+            }) {
+                break;
+            }
+        }
+    }
+}
