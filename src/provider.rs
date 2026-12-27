@@ -277,6 +277,11 @@ impl WebProvider {
             });
         let mut pending = Vec::new();
         let mut live = Vec::new();
+        let record = |project: &mut Project, path: &str, s: Snapshot, file: crate::File| {
+            project.record_input(path, &s.text);
+            project.files.insert(path.into(), file.into());
+            project.texts.insert(path.into(), s.text);
+        };
         let mut load = |project: &mut Project,
                         path: &str,
                         uri: &str,
@@ -294,9 +299,7 @@ impl WebProvider {
                     Err(Status::BudgetExceeded) => binding.live(h, uri, &s.text, c, &mut live)?.0,
                     result => result?,
                 };
-                project.record_input(path, &s.text);
-                project.files.insert(path.into(), file.into());
-                project.texts.insert(path.into(), s.text);
+                record(project, path, s, file);
             } else if let Some(prev) = prior.as_mut()
                 && prev.texts.get(path) == Some(&s.text)
                 && let Some(file) = prev.files.remove(path)
@@ -313,6 +316,28 @@ impl WebProvider {
             |project: &mut Project, path: &str, uri: &str| -> std::result::Result<(), Status> {
                 if c.cancelled() {
                     return Err(Status::Cancelled);
+                }
+                // The bound host supplies text and facts from one authorized read.
+                // Keep route prefiltering and configuration reads source-only.
+                if manifest
+                    && r.operation != Operation::Routes
+                    && !path.ends_with(".json")
+                    && !path.ends_with(".yaml")
+                    && let Some(binding) = &self.shared
+                {
+                    match binding.navigation_input(h, &r.session_id, uri, c) {
+                        Ok((s, file)) => {
+                            if s.revision != r.revision {
+                                return Err(Status::Stale);
+                            }
+                            extra.extend(source_lease(h, s.text.len(), &mut left)?);
+                            record(project, path, s, file);
+                            return Ok(());
+                        }
+                        // Re-enter the existing leased live fallback only on resource pressure.
+                        Err(Status::BudgetExceeded) => (),
+                        Err(status) => return Err(status),
+                    }
                 }
                 let s = h.read(&r.session_id, uri).map_err(|_| Status::Error)?;
                 if c.cancelled() {
