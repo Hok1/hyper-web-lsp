@@ -525,6 +525,9 @@ function ambiguous(row:Row) {{ const selected = row.uncertain; selected.us }}
         Some(("userId", "number")),
     ];
     let starts = body
+        .split_once("function alias")
+        .unwrap()
+        .0
         .match_indices("row.us")
         .map(|(i, _)| i + 6)
         .collect::<Vec<_>>();
