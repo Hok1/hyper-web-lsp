@@ -26,11 +26,58 @@ struct File {
     stars: Vec<String>,
     words: Vec<(usize, String)>,
 }
-fn scan(f: &mut File, n: Node, s: &str, base: usize, depth: u16) {
-    if depth > 96 {
-        f.incomplete = true;
-        return;
+// Named pre/post-order events, without recursion or collecting all siblings.
+// The cursor is rooted at the supplied subtree (also used for imports).
+fn named_events(root: Node<'_>) -> impl Iterator<Item = (Node<'_>, bool)> {
+    let mut cursor = root.walk();
+    let mut entering = true;
+    let mut done = false;
+    std::iter::from_fn(move || {
+        if done {
+            return None;
+        }
+        let node = cursor.node();
+        let event = (node, entering);
+        if entering {
+            entering = cursor.goto_first_child();
+            while entering && !cursor.node().is_named() {
+                if !cursor.goto_next_sibling() {
+                    cursor.goto_parent();
+                    entering = false;
+                }
+            }
+        } else {
+            while cursor.goto_next_sibling() {
+                if cursor.node().is_named() {
+                    entering = true;
+                    break;
+                }
+            }
+            if !entering {
+                done = !cursor.goto_parent();
+            }
+        }
+        Some(event)
+    })
+}
+
+fn scan(
+    f: &mut File,
+    root: Node,
+    s: &str,
+    base: usize,
+    cancel: Option<&hyper_lsp_core::Cancellation>,
+) {
+    for (n, entering) in named_events(root) {
+        if entering {
+            if cancel.is_some_and(hyper_lsp_core::Cancellation::cancelled) {
+                return;
+            }
+            scan_node(f, n, s, base);
+        }
     }
+}
+fn scan_node(f: &mut File, n: Node, s: &str, base: usize) {
     let text = |x: Node| &s[x.byte_range()];
     let field = |key| n.child_by_field_name(key);
     match n.kind() {
@@ -214,9 +261,6 @@ fn scan(f: &mut File, n: Node, s: &str, base: usize, depth: u16) {
         }
         _ => {}
     }
-    for child in n.named_children(&mut n.walk()) {
-        scan(f, child, s, base, depth + 1)
-    }
 }
 #[derive(Clone)]
 pub struct Project {
@@ -308,7 +352,7 @@ impl Project {
                     f.vite_alias = vite::alias(tree.root_node(), body);
                 }
                 f.incomplete |= tree.root_node().has_error();
-                scan(&mut f, tree.root_node(), body, base, 0)
+                scan(&mut f, tree.root_node(), body, base, None)
             }
         };
         if path.ends_with(".vue") {

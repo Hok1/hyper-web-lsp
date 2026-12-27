@@ -5,6 +5,10 @@ use tree_sitter::{Node, Parser};
 
 mod arguments;
 mod handlers;
+struct VisitFrame {
+    owner: Option<usize>,
+    loop_start: usize,
+}
 type CallSite = (usize, usize, usize, usize, Vec<usize>);
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct View<'a> {
@@ -220,13 +224,53 @@ impl View<'_> {
     }
     fn visit(
         &mut self,
+        root: Node,
+        body: &str,
+        base: usize,
+        module: &str,
+    ) -> std::result::Result<(), Status> {
+        let mut stack: Vec<VisitFrame> = Vec::new();
+        let mut skip = None;
+        for (n, entering) in crate::named_events(root) {
+            if let Some(id) = skip {
+                if !entering && n.id() == id {
+                    skip = None;
+                }
+                continue;
+            }
+            if entering {
+                let parent = stack.last().and_then(|frame| frame.owner);
+                if let Some(frame) = self.enter(n, body, base, parent, module)? {
+                    stack.push(frame);
+                } else {
+                    skip = Some(n.id());
+                }
+            } else {
+                let VisitFrame { owner, loop_start } = stack.pop().ok_or(Status::Error)?;
+                if n.kind() == "function_declaration"
+                    && stack.last().and_then(|frame| frame.owner).is_none()
+                    && let Some(index) = owner
+                    && n.parent().is_some_and(|p| {
+                        p.kind() == "program"
+                            || (p.kind() == "export_statement"
+                                && p.parent().is_some_and(|outer| outer.kind() == "program"))
+                    })
+                {
+                    self.handler_calls(n, body, base, index, loop_start)?;
+                    self.loop_bindings.truncate(loop_start);
+                }
+            }
+        }
+        Ok(())
+    }
+    fn enter(
+        &mut self,
         n: Node,
         body: &str,
         base: usize,
         parent: Option<usize>,
         module: &str,
-        depth: u8,
-    ) -> std::result::Result<(), Status> {
+    ) -> std::result::Result<Option<VisitFrame>, Status> {
         if self.cancel.is_some_and(Cancellation::cancelled) {
             return Err(Status::Cancelled);
         }
@@ -250,10 +294,6 @@ impl View<'_> {
         if n.is_error() || n.is_missing() {
             self.syntax
                 .push((base + n.start_byte(), base + n.end_byte()));
-        }
-        if depth > 80 {
-            self.gap = true;
-            return Ok(());
         }
         if matches!(
             n.kind(),
@@ -375,7 +415,7 @@ impl View<'_> {
         if n.kind() == "import_statement"
             || n.kind() == "export_statement" && n.child_by_field_name("declaration").is_none()
         {
-            crate::scan(&mut self.imports, n, body, base, 0);
+            crate::scan(&mut self.imports, n, body, base, self.cancel);
         }
         let kind = match n.kind() {
             "internal_module" => "namespace",
@@ -440,7 +480,7 @@ impl View<'_> {
             );
             if key.len() > 4096 {
                 self.gap = true;
-                return Ok(());
+                return Ok(None);
             }
             let count = self.counts.entry(key.clone()).or_default();
             *count += 1;
@@ -611,22 +651,7 @@ impl View<'_> {
         {
             self.loop_bindings.push(left.byte_range());
         }
-        for child in n.named_children(&mut n.walk()) {
-            self.visit(child, body, base, owner, module, depth + 1)?
-        }
-        if n.kind() == "function_declaration"
-            && parent.is_none()
-            && let Some(index) = owner
-            && n.parent().is_some_and(|p| {
-                p.kind() == "program"
-                    || (p.kind() == "export_statement"
-                        && p.parent().is_some_and(|outer| outer.kind() == "program"))
-            })
-        {
-            self.handler_calls(n, body, base, index, loop_start)?;
-            self.loop_bindings.truncate(loop_start);
-        }
-        Ok(())
+        Ok(Some(VisitFrame { owner, loop_start }))
     }
 }
 
@@ -738,7 +763,7 @@ pub(super) fn parse<'a>(
         if let Some((file, _)) = &mut shared {
             file.vite_alias.clone_from(&view.imports.vite_alias);
             file.incomplete |= tree.root_node().has_error();
-            crate::scan(file, tree.root_node(), body, base, 0);
+            crate::scan(file, tree.root_node(), body, base, Some(c));
         }
 
         syntax_gap |= tree.root_node().has_error();
@@ -749,7 +774,7 @@ pub(super) fn parse<'a>(
                 .named_children(&mut tree.root_node().walk())
                 .take_while(|node| node.kind() == "comment")
                 .any(|node| body[node.byte_range()].contains("@ts-nocheck"));
-        view.visit(tree.root_node(), body, base, None, &module, 0)?;
+        view.visit(tree.root_node(), body, base, &module)?;
         view.arguments
             .retain_imports(tree.root_node(), body, &view.imports);
         if tree.root_node().has_error()
@@ -784,9 +809,12 @@ pub(super) fn parse<'a>(
             counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             if let Some(tree) = parser.parse(expr, None) {
                 file.incomplete |= tree.root_node().has_error();
-                crate::scan(file, tree.root_node(), expr, base, 0);
+                crate::scan(file, tree.root_node(), expr, base, Some(c));
             }
         });
+    }
+    if c.cancelled() {
+        return Err(Status::Cancelled);
     }
     if view.gap || view.syntax.len() != 1 {
         view.trailing_access = None;

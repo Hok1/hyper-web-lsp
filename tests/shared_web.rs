@@ -1636,3 +1636,56 @@ fn nested_vite_uses_only_the_importers_nearest_authorized_mapping() {
     .unwrap();
     check(false);
 }
+
+#[test]
+fn nested_script_tail_survives_paging_edits_and_editor_projection() {
+    use hyper_lsp_core::editor::{Action, Editor, Entry, Scope};
+    let rt = Runtime::new("W", ROOT, Arc::new(Budget::new(24_000_000))).unwrap();
+    let web = WebAnalysis::install(&rt, ROOT, 2_000_000).unwrap();
+    let (p, h) = connect(&rt, &web, "A");
+    let prefix: String = (0..200).map(|i| format!("fetch('/deep/{i}');\n")).collect();
+    let source = format!(
+        "{prefix}{}\nconst count:number='bad';\nrequest({{url:'/deep/end',method:mode}});\n{}\nconst done=1;;",
+        "if(true){".repeat(125),
+        "}".repeat(125)
+    );
+    rt.apply(&[saved(&source)]).unwrap();
+    let c = Cancellation::default();
+    let mut r = route_request(&h, "/deep/");
+    let first = p.routes_page(&h, &r, &c).unwrap();
+    assert_eq!(first.items.len(), 200);
+    assert_eq!(first.status, Status::Partial);
+    r.cursor = Some(first.next_cursor.expect("deep route must appear after 200"));
+    let tail = p.routes_page(&h, &r, &c).unwrap();
+    assert_eq!(tail.items.len(), 1);
+    assert_eq!(tail.items[0].path, "/deep/end");
+    assert_eq!(tail.items[0].method, "ANY");
+    assert_eq!(tail.items[0].range.start.line, 202);
+    assert!(!tail.complete && tail.next_cursor.is_none());
+    let doc = Document {
+        uri: URI.into(),
+        version: 1,
+    };
+    let editor = Editor::new(&h, "A", &|| 1, Some(&p));
+    let diags = editor.run(
+        editor.query("deep", Some(doc), Action::Diagnostics(Scope::File), 10),
+        &c,
+    );
+    assert!(diags.items.iter().any(|e|matches!(e,Entry::Diagnostic{rule,location,..} if rule=="web.incompatible-initializer"&&location.range.start.line==201)));
+    assert!(
+        diags
+            .items
+            .iter()
+            .any(|e| matches!(e,Entry::Diagnostic{rule,..} if rule=="web.extra-semicolon"))
+    );
+    assert_eq!(web.parses(), 1);
+    rt.apply(&[saved(&source.replace("method:mode", "method:'get'"))])
+        .unwrap();
+    assert!(matches!(p.routes_page(&h, &r, &c), Err(Status::Stale)));
+    let fixed = p
+        .routes_page(&h, &route_request(&h, "/deep/end"), &c)
+        .unwrap();
+    assert_eq!(fixed.items[0].method, "GET");
+    assert!(fixed.complete);
+    assert_eq!(web.parses(), 2);
+}
