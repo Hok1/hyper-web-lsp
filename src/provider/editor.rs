@@ -234,10 +234,10 @@ impl EditorProvider for WebProvider {
                         .scripts
                         .iter()
                         .any(|&(start, end)| start <= a && b <= end)
-                        && !view
-                            .literals
-                            .iter()
-                            .any(|&(start, end)| start < at && at <= end)
+                        // A direct call recorded by the parser inside a
+                        // substitution is code even within the outer string.
+                        && (!view.literals.iter().any(|&(start,end)|start<at && at<=end)
+                            || view.call_at(a,true).is_some_and(|(start,end,..)|(*start,*end)==(a,b)))
                         && !text[..a].trim_end().ends_with('.')
                     {
                         // Only an existing, lexically proven callee can reuse the

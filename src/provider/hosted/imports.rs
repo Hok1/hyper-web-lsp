@@ -42,36 +42,82 @@ fn binding(name: &str) -> bool {
 }
 
 impl View<'_> {
-    // Walk the parser's source-ordered spans in place. Template substitutions
-    // can contain references, so keep interpolated templates in the scan.
+    // v33 records complete literals (including nested strings, regexps and
+    // comments) in preorder. Only balance braces in the intervening code.
+    // A frame holds the template end and the current substitution depth.
+    fn code_spans<'a>(
+        &'a self,
+        text: &'a str,
+        span: std::ops::Range<usize>,
+    ) -> impl Iterator<Item = std::ops::Range<usize>> + 'a {
+        let mut literals = self.literals.iter().copied().peekable();
+        let mut templates = Vec::<(usize, usize)>::new();
+        let bytes = text.as_bytes();
+        let mut at = span.start;
+        std::iter::from_fn(move || {
+            while at < span.end {
+                while literals.peek().is_some_and(|&(a, _)| a < at) {
+                    literals.next();
+                }
+                if let Some(&(a, b)) = literals.peek()
+                    && a == at
+                {
+                    literals.next();
+                    if bytes[a] == b'`' && b <= span.end {
+                        templates.push((b, 0));
+                        at += 1;
+                    } else {
+                        at = b;
+                    }
+                    continue;
+                }
+                let limit = literals.peek().map_or(span.end, |&(a, _)| a.min(span.end));
+                let start = at;
+                let Some((end, depth)) = templates.last_mut() else {
+                    at = limit;
+                    return Some(start..at);
+                };
+                if *depth == 0 {
+                    while at < *end {
+                        match bytes[at] {
+                            b'\\' => at += 2,
+                            b'$' if bytes.get(at + 1) == Some(&b'{') => {
+                                at += 2;
+                                *depth = 1;
+                                break;
+                            }
+                            _ => at += 1,
+                        }
+                    }
+                    if at >= *end {
+                        templates.pop();
+                    }
+                    continue;
+                }
+                while at < limit {
+                    match bytes[at] {
+                        b'{' => *depth += 1,
+                        b'}' => *depth -= 1,
+                        _ => {}
+                    }
+                    at += 1;
+                    if *depth == 0 {
+                        break;
+                    }
+                }
+                return Some(start..at);
+            }
+            None
+        })
+    }
     fn binding_words<'a>(
         &'a self,
         text: &'a str,
         span: std::ops::Range<usize>,
     ) -> impl Iterator<Item = &'a str> {
-        let mut next = span.start;
-        self.literals
-            .iter()
-            .copied()
-            .chain(std::iter::once((span.end, span.end)))
-            .filter_map(move |(a, b)| {
-                if a < next || b > span.end {
-                    return None;
-                }
-                let literal = text.get(a..b)?;
-                if a != span.end
-                    && !(literal.starts_with("//")
-                        || literal.starts_with("/*")
-                        || literal.starts_with(['\'', '"'])
-                        || (literal.starts_with('`') && !literal.contains("${")))
-                {
-                    return None;
-                }
-                let code = text.get(next..a)?;
-                next = b;
-                Some(code)
-            })
-            .flat_map(|code| code.split(|ch: char| !ch.is_alphanumeric() && ch != '_' && ch != '$'))
+        self.code_spans(text, span).flat_map(move |range| {
+            text[range].split(|ch: char| !ch.is_alphanumeric() && ch != '_' && ch != '$')
+        })
     }
 
     pub(in crate::provider) fn import_site(
