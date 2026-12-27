@@ -280,7 +280,8 @@ impl WebProvider {
         let mut load = |project: &mut Project,
                         path: &str,
                         uri: &str,
-                        s: Snapshot|
+                        s: Snapshot,
+                        prepared: Option<std::result::Result<crate::File, Status>>|
          -> std::result::Result<(), Status> {
             if c.cancelled() {
                 return Err(Status::Cancelled);
@@ -290,7 +291,9 @@ impl WebProvider {
                 && !path.ends_with(".json")
                 && !path.ends_with(".yaml")
             {
-                let file = match binding.file(h, &r.session_id, uri, c, defer) {
+                let file = match prepared
+                    .unwrap_or_else(|| binding.file(h, &r.session_id, uri, c, defer))
+                {
                     Err(Status::BudgetExceeded) => binding.live(h, uri, &s.text, c, &mut live)?.0,
                     result => result?,
                 };
@@ -314,6 +317,30 @@ impl WebProvider {
                 if c.cancelled() {
                     return Err(Status::Cancelled);
                 }
+                // The bound host supplies text and facts from one authorized read.
+                // Keep route prefiltering and configuration reads source-only.
+                let mut prepared = None;
+                if manifest
+                    && r.operation != Operation::Routes
+                    && !path.ends_with(".json")
+                    && !path.ends_with(".yaml")
+                    && let Some(binding) = &self.shared
+                {
+                    match binding.navigation_input(h, &r.session_id, uri, c) {
+                        Ok(pair) => {
+                            if pair.snapshot.revision != r.revision {
+                                return Err(Status::Stale);
+                            }
+                            // Transfer source accounting before the transient lease drops.
+                            extra.extend(source_lease(h, pair.snapshot.text.len(), &mut left)?);
+                            let file = WebAnalysis::decode_file(pair.facts.as_slice())?;
+                            return load(project, path, uri, pair.snapshot, Some(Ok(file)));
+                        }
+                        // Obtain the source for live analysis without a second facts attempt.
+                        Err(Status::BudgetExceeded) => prepared = Some(Err(Status::BudgetExceeded)),
+                        Err(status) => return Err(status),
+                    }
+                }
                 let s = h.read(&r.session_id, uri).map_err(|_| Status::Error)?;
                 if c.cancelled() {
                     return Err(Status::Cancelled);
@@ -335,7 +362,7 @@ impl WebProvider {
                     pending.push((path.to_owned(), uri.to_owned(), s));
                     return Ok(());
                 }
-                load(project, path, uri, s)
+                load(project, path, uri, s, prepared)
             };
         for uri in uris {
             if c.cancelled() {
@@ -384,7 +411,7 @@ impl WebProvider {
                 if partial {
                     project.record_input(&path, &snap.text);
                 } else {
-                    load(&mut project, &path, &uri, snap)?;
+                    load(&mut project, &path, &uri, snap, None)?;
                     partial = project.files.get(&path).is_some_and(|file| file.incomplete);
                 }
             }

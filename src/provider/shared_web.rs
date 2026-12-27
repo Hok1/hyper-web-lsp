@@ -192,12 +192,25 @@ impl Binding {
                 .view(&self.spec, uri)
                 .and_then(|view| self.session.facts(&view, c))
         }
-        .map_err(|err| match err {
+        .map_err(Self::fact_error)
+    }
+    fn fact_error(err: Error) -> Status {
+        match err {
             Error::BudgetExceeded => Status::BudgetExceeded,
             Error::Cancelled => Status::Cancelled,
             Error::Stale | Error::Missing | Error::Denied => Status::Stale,
             _ => Status::Error,
-        })
+        }
+    }
+    pub(super) fn navigation_input(
+        &self,
+        h: &Handle,
+        session: &str,
+        uri: &str,
+        c: &Cancellation,
+    ) -> std::result::Result<shared::AnalyzedSnapshot, Status> {
+        h.read_with_facts(session, &self.spec, uri, c)
+            .map_err(Self::fact_error)
     }
     pub fn file(
         &self,
