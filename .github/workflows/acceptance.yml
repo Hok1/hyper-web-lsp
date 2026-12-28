@@ -1,0 +1,53 @@
+name: Web production 165-source acceptance
+on:
+  push:
+    branches: [bench/web-star-exports]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: edd4caf977b57b44bce6c2c94885b6ffbbc52b74
+          path: web
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: yangzongzhuan/RuoYi-Vue3
+          ref: 2bdbc4b845194759001237fe0a0472509a057e52
+          path: frontend
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 0e3e847ed1e53623a2d6082e16bc6cdc9c5d2edd
+          path: old
+          persist-credentials: false
+      - name: Verify public source list and prepare only Web test drivers
+        shell: pwsh
+        run: |
+          if ((git -C web rev-parse HEAD) -ne 'edd4caf977b57b44bce6c2c94885b6ffbbc52b74' -or (git -C frontend rev-parse HEAD) -ne '2bdbc4b845194759001237fe0a0472509a057e52') { throw 'checkout' }
+          $src=git -C frontend -c core.quotePath=false ls-files -- '*.js' '*.vue' '*.ts' '*.tsx' '*.jsx'
+          if ($src.Count -ne 165 -or @($src -match '\.js$').Count -ne 69 -or @($src -match '\.vue$').Count -ne 96) {throw 'unexpected inventory'}
+          ($src + 'package.json') | Set-Content inputs.txt -Encoding utf8NoBOM
+          Write-Host (git -C frontend rev-parse 'HEAD^{tree}') (Get-FileHash inputs.txt).Hash
+          Copy-Item *.rs web/tests
+          Copy-Item *.rs old/tests
+          git -C frontend diff --exit-code
+          foreach ($pin in 'old','web') {
+            Push-Location $pin
+            Write-Host "PIN" (git rev-parse HEAD)
+            cargo fetch --locked
+            if ($LASTEXITCODE) {throw 'fetch'}
+            foreach ($profile in 'dev','release') {
+              Write-Host "BENCH $pin $profile"
+              $env:TMP=$env:TEMP=(New-Item -ItemType Directory "$env:RUNNER_TEMP/ab-$pin-$profile").FullName
+              cargo test --profile $profile --locked --offline --features hyper-lsp-core/sqlite --test resident -- --nocapture --test-threads=1
+              if ($LASTEXITCODE) {throw 'test'}
+            }
+            Pop-Location
+          }
