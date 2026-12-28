@@ -44,7 +44,7 @@ cargo test --offline --locked --test process stdio_vue
 
 [RuoYi 四入口复核表和 HTTP 双向夹具](docs/g2/README.md)包含 23 个真实导航位置、2 个未挂载依赖负例及 17 对静态路由。
 
-已固定 [Core editor.v1 read-through](docs/CORE_REVISION) 的 `e8bd8706c55b48cf10d7a20ae512cb5366377f8f`，default-features=false。H1 仍为草案。跨文件关系与升级前实测见 [候选回执](docs/relations-candidate.md)。共享 Runtime 和部署说明见 [持久化回执](docs/persisted-web.md)。
+已固定 [Core editor.v1 read-through](docs/CORE_REVISION) 的 `e77194a6209502e9741ba494b35a529b4e1901f2`，default-features=false。H1 仍为草案。跨文件关系与升级前实测见 [候选回执](docs/relations-candidate.md)。共享 Runtime 和部署说明见 [持久化回执](docs/persisted-web.md)。
 
 ### 嵌入式接入
 
