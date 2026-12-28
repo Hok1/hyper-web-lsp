@@ -1941,6 +1941,7 @@ fn first_references_defer_unrelated_facts_but_follow_renames_and_stars() {
             Ok(match uri {
                 URI => BODY,
                 API => "export function listUser(){}",
+                BARREL if self.0.is_empty() => "/** docs */ export function ignored(){}",
                 BARREL => self.0,
                 CALLER if self.0.is_empty() => "import {listUser as load} from './api';\nload()",
                 CALLER if self.0.contains('*') => {
@@ -1948,7 +1949,7 @@ fn first_references_defer_unrelated_facts_but_follow_renames_and_stars() {
                 }
                 CALLER => "import {users as load} from './barrel';\nload()",
                 OTHER if self.1 => return Ok(" ".repeat(750_000).into()),
-                OTHER => "export function ignored(){}",
+                OTHER => "/* dimensions */ const area = (w,h) => w*h; const label = `*`;",
                 _ => return Err(Error::Denied),
             }
             .into())
@@ -1957,6 +1958,7 @@ fn first_references_defer_unrelated_facts_but_follow_renames_and_stars() {
     let cases = [
         "",
         "export * from './api'",
+        "export\r\n* from './api'",
         "export {listUser as users} from './api'",
         "import {listUser as fn} from './api';export {fn as users}",
     ];
