@@ -245,3 +245,61 @@ fn build_named_view_is_source() {
         1
     );
 }
+
+#[test]
+fn standalone_routes_cover_dist_and_dot_sources_but_skip_outputs_and_dependencies() {
+    let root = std::env::temp_dir().join(format!("web-scan-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let files = [
+        ("dist/regions.ts", "/regions"),
+        (".storybook/preview.ts", "/preview"),
+        ("src/.client.ts", "/client"),
+        ("src/out/list.js", "/out-view"),
+        ("build/bundle.js", "/built"),
+        ("out/bundle.js", "/output"),
+        ("target/generated.js", "/target"),
+        (".git/hooks/pre.ts", "/git"),
+        ("node_modules/pkg/main.js", "/dependency"),
+    ];
+    for (name, url) in files {
+        let path = root.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, format!("fetch('{url}')")).unwrap();
+    }
+    let response = cli()
+        .args([
+            "query",
+            "--json",
+            "--request",
+            "examples/request.json",
+            "--root",
+        ])
+        .arg(&root)
+        .output()
+        .unwrap();
+    for (name, _) in files {
+        let path = root.join(name);
+        std::fs::remove_file(&path).unwrap();
+        for dir in path
+            .parent()
+            .unwrap()
+            .ancestors()
+            .take_while(|d| *d != root)
+        {
+            if std::fs::read_dir(dir).unwrap().next().is_none() {
+                std::fs::remove_dir(dir).unwrap();
+            }
+        }
+    }
+    std::fs::remove_dir(root).unwrap();
+    assert!(response.status.success());
+    let result: Value = serde_json::from_slice(&response.stdout).unwrap();
+    let mut urls: Vec<_> = result["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["path"].as_str().unwrap())
+        .collect();
+    urls.sort_unstable();
+    assert_eq!(urls, ["/client", "/out-view", "/preview", "/regions"]);
+}
