@@ -285,7 +285,7 @@ fn stdio() -> io::Result<()> {
         let mut len = None;
         loop {
             let mut line = String::new();
-            if input.by_ref().take(8192).read_line(&mut line)? == 0 {
+            if input.by_ref().take(8192).read_line(&mut line)? == 0 || !line.ends_with('\n') {
                 return Err(invalid());
             }
             if line.trim().is_empty() {
@@ -294,12 +294,20 @@ fn stdio() -> io::Result<()> {
             if let Some((key, value)) = line.split_once(':')
                 && key.eq_ignore_ascii_case("content-length")
             {
-                len = value.trim().parse::<usize>().ok()
+                let digits = value.trim();
+                if len.is_some() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+                    return Err(invalid());
+                }
+                len = Some(digits.parse::<u64>().map_err(|_| invalid())?);
             }
         }
-        let mut buf = vec![0; len.filter(|n| *n <= 2_000_000).ok_or_else(invalid)?];
-        input.read_exact(&mut buf)?;
-        let msg: Value = serde_json::from_slice(&buf)?;
+        // Bound the decoder, not the document. Never allocate from a peer's
+        // advertised length or read ahead into the next JSON-RPC frame.
+        let mut frame = io::BufReader::new(input.by_ref().take(len.ok_or_else(invalid)?));
+        let msg: Value = serde_json::from_reader(&mut frame)?;
+        if frame.get_ref().limit() != 0 {
+            return Err(invalid());
+        }
         let params = &msg["params"];
         let id = &msg["id"];
         let method = msg["method"].as_str().unwrap_or("");
