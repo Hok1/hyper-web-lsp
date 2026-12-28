@@ -764,7 +764,7 @@ fn direct_definition(
 
 // A named import (including "as") spells its source name. Changing that
 // spelling across a module boundary requires an export mapping. Star exports
-// can carry it without spelling it, so inspect every possible star as well.
+// can carry it without spelling it, so inspect every possible export star.
 // Fall back to full resolution if either form can bypass the spelling check.
 fn reference_sources(
     project: &mut Project,
@@ -789,7 +789,12 @@ fn reference_sources(
             continue;
         }
         let (text, lease) = source(&uri)?;
-        if text.contains(name) || text.contains('*') {
+        // The export_statement must start before its star. Leave arbitrary
+        // trivia, line breaks and malformed candidates to the existing parser.
+        let possible_star = text
+            .rsplit_once('*')
+            .is_some_and(|(prefix, _)| prefix.contains("export"));
+        if text.contains(name) || possible_star {
             drop((text, lease));
             read(project, &key, &uri)?;
         } else {
