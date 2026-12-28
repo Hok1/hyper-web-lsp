@@ -29,6 +29,13 @@ fn cli_example() {
 }
 #[test]
 fn stdio_vue() {
+    stdio_update("", 0);
+}
+#[test]
+fn stdio_vue_large_full_sync() {
+    stdio_update(&format!("<!--{}🚀-->\r\n", "x".repeat(2_000_000)), 1);
+}
+fn stdio_update(prefix: &str, line: usize) {
     let root =
         url::Url::from_directory_path(std::fs::canonicalize("examples/users").unwrap()).unwrap();
     let uri = root.join("src/Users.vue").unwrap();
@@ -45,8 +52,8 @@ fn stdio_vue() {
         json!({"id":2,"method":"textDocument/definition","params":{"textDocument":{"uri":uri.as_str()},"position":{"line":0,"character":27}}}),
         json!({"method":"textDocument/didOpen","params":{"textDocument":{"uri":uri.as_str(),"version":1,"text":"<template><button @click=\"gone\"/></template>"}}}),
         json!({"id":4,"method":"textDocument/definition","params":{"textDocument":{"uri":uri.as_str()},"position":{"line":0,"character":27}}}),
-        json!({"method":"textDocument/didChange","params":{"textDocument":{"uri":uri.as_str(),"version":2},"contentChanges":[{"text":include_str!("../examples/users/src/Users.vue")} ]}}),
-        json!({"id":5,"method":"textDocument/definition","params":{"textDocument":{"uri":uri.as_str()},"position":{"line":0,"character":27}}}),
+        json!({"method":"textDocument/didChange","params":{"textDocument":{"uri":uri.as_str(),"version":2},"contentChanges":[{"text":format!("{prefix}{}", include_str!("../examples/users/src/Users.vue"))} ]}}),
+        json!({"id":5,"method":"textDocument/definition","params":{"textDocument":{"uri":uri.as_str()},"position":{"line":line,"character":27}}}),
         json!({"method":"textDocument/didClose","params":{"textDocument":{"uri":uri.as_str()}}}),
         json!({"id":3,"method":"shutdown"}),
         json!({"method":"exit"}),
