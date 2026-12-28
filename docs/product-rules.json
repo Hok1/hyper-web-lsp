@@ -1,0 +1,26 @@
+[
+  {
+    "rule": "web-stdio-body",
+    "scope": "standalone JSON-RPC",
+    "unit": "UTF-8 bytes",
+    "basis": "09:18 second review; PR #74",
+    "effect": "decode the entire declared frame without allocating from its length",
+    "boundary": "complete frame required; reject duplicate lengths and early EOF"
+  },
+  {
+    "rule": "web-h1-page",
+    "scope": "H1 query pages",
+    "unit": "items per page",
+    "basis": "docs/contract.md H1",
+    "effect": "default 50, maximum 200 per response",
+    "boundary": "continue through nextCursor until absent; preserve Partial and snapshot checks"
+  },
+  {
+    "rule": "web-standalone-batch",
+    "scope": "standalone source reader",
+    "unit": "files and UTF-8 bytes per batch",
+    "basis": "implementation batching, not a product limit",
+    "effect": "group up to 512 inputs or 4000000 bytes",
+    "boundary": "oversize input runs alone; process remaining batches to exhaustion"
+  }
+]

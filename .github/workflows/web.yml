@@ -11,6 +11,29 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: Hok1/hyper-lsp-core
+          ref: 33602479b93b8792352de2c1fd1e811d7504bbd7
+          path: contract-core
+          sparse-checkout: |
+            tools/architecture
+            docs/ready-contract.md
+            docs/product-rules.json
+          persist-credentials: false
+      - name: Shared ready-query contract and product rules
+        shell: pwsh
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if (!$env:BASE -or $env:BASE -match '^0+$') { $env:BASE = git merge-base HEAD origin/main }
+          if (!$env:BASE) { throw 'No comparison base' }
+          python -B contract-core/tools/architecture/test_gate.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -B tools/web_gate.py rules contract-core/tools/architecture $env:BASE
       - run: rustup component add rustfmt clippy
       - run: cargo fetch --locked
       - name: Check the resolved Core in both Windows graphs
@@ -33,6 +56,10 @@ jobs:
       - run: cargo test --workspace --locked --offline
       - run: cargo clippy --workspace --all-targets --features persistent --locked --offline -- -D warnings
       - run: cargo test --workspace --features persistent --locked --offline
+      - name: Enforce Web library Host and database boundaries
+        run: python -B tools/web_gate.py compiler contract-core/tools/architecture
+      - name: Probe real WebProvider on synthetic manifests (legacy enumeration diagnostic)
+        run: cargo test --locked --offline --features persistent --test ready_contract -- --ignored --nocapture
       - name: Record RuoYi shared provider timings and leases
         run: cargo test --locked --offline --features persistent --test shared_web ruoyi_user_flow_across_shared_provider_surfaces -- --exact --nocapture
       - run: cargo build --example routes_probe --features persistent --locked --offline
