@@ -15,7 +15,7 @@ cargo run --release --locked --offline -- query --root examples/users --request 
 cargo run --release --locked --offline -- --stdio
 ```
 
-最后一条启动使用 Content-Length 帧的 JSON-RPC 服务，等待客户端输入。stdio 只声明定义和全文同步，支持打开、全文修改、携带文本的保存、关闭、shutdown 与 exit。初始化时用本地目录的 file URI 作为 rootUri。只返回完整且 exact 的定义。index 输出文件数、复用数和分段耗时。日志与协议输出分离。
+最后一条启动使用 Content-Length 帧的 JSON-RPC 服务，等待客户端输入。按唯一的 Content-Length 字节数流式解码，不按声明长度预分配正文。重复长度头、截断帧或非法 JSON 会终止当前连接，避免错误应用编辑。stdio 只声明定义和全文同步，支持打开、全文修改、携带文本的保存、关闭、shutdown 与 exit。初始化时用本地目录的 file URI 作为 rootUri。只返回完整且 exact 的定义。index 输出文件数、复用数和分段耗时。日志与协议输出分离。
 
 ## 最小例子
 
