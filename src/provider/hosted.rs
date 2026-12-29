@@ -654,13 +654,71 @@ impl View<'_> {
     }
 }
 
+// Count identifier runs and punctuation without allocating a token stream.
+// Windows x64 private deltas through projection: 127.77 MB / 429000 units
+// (largeOrders), 108.16 MB / 525085 (ECharts), 331.16 MB / 1726107
+// (Mermaid). Round the largest measured ratio up to 304 B. This is an
+// admission estimate, not a process memory bound or a file size limit.
+fn syntax_estimate(body: &str, c: &Cancellation) -> std::result::Result<usize, Status> {
+    let mut units = 0usize;
+    let mut word = false;
+    for chunk in body.as_bytes().chunks(4096) {
+        if c.cancelled() {
+            return Err(Status::Cancelled);
+        }
+        for &b in chunk {
+            let next = b.is_ascii_alphanumeric() || !b.is_ascii() || matches!(b, b'_' | b'$');
+            units += usize::from(!(b.is_ascii_whitespace() || word && next));
+            word = next;
+        }
+    }
+    Ok(units.saturating_mul(304))
+}
+
+type Charge<'b> = dyn FnMut(usize, bool) -> Result<Option<Lease>> + 'b;
+
+fn admitted_tree(
+    parser: &mut Parser,
+    body: &str,
+    c: &Cancellation,
+    counter: Option<&std::sync::atomic::AtomicUsize>,
+    charge: &mut Charge<'_>,
+    mut visit: impl FnMut(&tree_sitter::Tree) -> std::result::Result<(), Status>,
+) -> std::result::Result<(), Status> {
+    use super::shared_web::Binding;
+    let estimate = syntax_estimate(body, c)?.max(1);
+    let initial = charge(estimate, true).map_err(Binding::fact_error)?;
+    if c.cancelled() {
+        return Err(Status::Cancelled);
+    }
+    if let Some(counter) = counter {
+        counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    let tree = parser.parse(body, None).ok_or(Status::Error)?;
+    let nodes = tree.root_node().descendant_count();
+    // Actual node count corrects sparse token estimates before projection.
+    let extra = nodes.saturating_mul(192).saturating_sub(estimate);
+    let adjustment = if extra > 0 {
+        charge(extra, true).map_err(Binding::fact_error)?
+    } else {
+        None
+    };
+    visit(&tree)?;
+    drop(tree);
+    drop((initial, adjustment));
+    let per_node =
+        std::mem::size_of::<super::format::Hint>() + std::mem::size_of::<Declaration>() / 2;
+    charge(nodes.saturating_mul(per_node), false).map_err(Binding::fact_error)?;
+    Ok(())
+}
+
 pub(super) fn parse<'a>(
     uri: &str,
     text: &str,
     c: &'a Cancellation,
     workspace: &str,
     mut shared: Option<(&mut crate::File, &std::sync::atomic::AtomicUsize)>,
-    reserve: &mut dyn FnMut(usize) -> Result<()>,
+    reserve: &mut Charge<'_>,
 ) -> std::result::Result<View<'a>, Status> {
     let mut view = View {
         type_exports: Default::default(),
@@ -742,58 +800,48 @@ pub(super) fn parse<'a>(
         if c.cancelled() {
             return Err(Status::Cancelled);
         }
-        if let Some((_, counter)) = &shared {
-            counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        }
-        let tree = parser.parse(body, None).ok_or(Status::Error)?;
-        // The initial workspace covers the parser. Charge projection space
-        // from the actual syntax tree before creating Web rows and hints.
-        let nodes = tree.root_node().descendant_count();
-        let per_node =
-            std::mem::size_of::<super::format::Hint>() + std::mem::size_of::<Declaration>() / 2;
-        reserve(nodes.saturating_mul(per_node)).map_err(|e| match e {
-            Error::Cancelled => Status::Cancelled,
-            Error::BudgetExceeded => Status::BudgetExceeded,
-            _ => Status::Error,
-        })?;
-        if uri.ends_with("/vite.config.js") {
-            view.imports.vite_alias = crate::vite::alias(tree.root_node(), body);
-        }
-        if let Some((file, _)) = &mut shared {
-            file.vite_alias.clone_from(&view.imports.vite_alias);
-            file.incomplete |= tree.root_node().has_error();
-            crate::scan(file, tree.root_node(), body, base, Some(c));
-        }
+        let counter = shared.as_ref().map(|(_, counter)| *counter);
+        admitted_tree(&mut parser, body, c, counter, reserve, |tree| {
+            if uri.ends_with("/vite.config.js") {
+                view.imports.vite_alias = crate::vite::alias(tree.root_node(), body);
+            }
+            if let Some((file, _)) = &mut shared {
+                file.vite_alias.clone_from(&view.imports.vite_alias);
+                file.incomplete |= tree.root_node().has_error();
+                crate::scan(file, tree.root_node(), body, base, Some(c));
+            }
 
-        syntax_gap |= tree.root_node().has_error();
-        view.check_literals = typed
-            && !tree.root_node().has_error()
-            && !tree
-                .root_node()
-                .named_children(&mut tree.root_node().walk())
-                .take_while(|node| node.kind() == "comment")
-                .any(|node| body[node.byte_range()].contains("@ts-nocheck"));
-        view.visit(tree.root_node(), body, base, &module, shared.is_none())?;
-        view.arguments
-            .retain_imports(tree.root_node(), body, &view.imports);
-        if tree.root_node().has_error()
-            && !view.gap
-            && let Some(tail) = tree
-                .root_node()
-                .named_children(&mut tree.root_node().walk())
-                .last()
-            && tail.is_error()
-            && body[tail.end_byte()..].trim().is_empty()
-            && let Some(obj) = body[tail.byte_range()].strip_suffix('.')
-            && !obj.is_empty()
-            && obj
-                .chars()
-                .all(|x| x.is_alphanumeric() || matches!(x, '_' | '$'))
-        {
-            let end = base + tail.end_byte();
-            view.accesses.push((end, end, obj.into()));
-            view.trailing_access = Some(end);
-        }
+            syntax_gap |= tree.root_node().has_error();
+            view.check_literals = typed
+                && !tree.root_node().has_error()
+                && !tree
+                    .root_node()
+                    .named_children(&mut tree.root_node().walk())
+                    .take_while(|node| node.kind() == "comment")
+                    .any(|node| body[node.byte_range()].contains("@ts-nocheck"));
+            view.visit(tree.root_node(), body, base, &module, shared.is_none())?;
+            view.arguments
+                .retain_imports(tree.root_node(), body, &view.imports);
+            if tree.root_node().has_error()
+                && !view.gap
+                && let Some(tail) = tree
+                    .root_node()
+                    .named_children(&mut tree.root_node().walk())
+                    .last()
+                && tail.is_error()
+                && body[tail.end_byte()..].trim().is_empty()
+                && let Some(obj) = body[tail.byte_range()].strip_suffix('.')
+                && !obj.is_empty()
+                && obj
+                    .chars()
+                    .all(|x| x.is_alphanumeric() || matches!(x, '_' | '$'))
+            {
+                let end = base + tail.end_byte();
+                view.accesses.push((end, end, obj.into()));
+                view.trailing_access = Some(end);
+            }
+            Ok(())
+        })?;
     }
     if uri.ends_with(".vue") && text.contains("<script setup") {
         super::template::members(text, c, &mut view.accesses)?;
@@ -801,16 +849,17 @@ pub(super) fn parse<'a>(
     if uri.ends_with(".vue")
         && let Some((file, counter)) = shared
     {
+        let mut result = Ok(());
         crate::scan_template(text, |base, expr| {
-            if c.cancelled() {
-                return;
-            }
-            counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            if let Some(tree) = parser.parse(expr, None) {
-                file.incomplete |= tree.root_node().has_error();
-                crate::scan(file, tree.root_node(), expr, base, Some(c));
+            if result.is_ok() {
+                result = admitted_tree(&mut parser, expr, c, Some(counter), reserve, |tree| {
+                    file.incomplete |= tree.root_node().has_error();
+                    crate::scan(file, tree.root_node(), expr, base, Some(c));
+                    Ok(())
+                });
             }
         });
+        result?;
     }
     if c.cancelled() {
         return Err(Status::Cancelled);
@@ -898,7 +947,21 @@ impl WebProvider {
                     view.cancel = Some(c);
                     view
                 }),
-            None => parse(key, &source, c, &s.workspace_id, None, &mut |_| Ok(())),
+            None => parse(
+                key,
+                &source,
+                c,
+                &s.workspace_id,
+                None,
+                &mut |bytes, temporary| {
+                    let lease = h.reserve(bytes)?;
+                    if temporary {
+                        return Ok(Some(lease));
+                    }
+                    leases.push(lease);
+                    Ok(None)
+                },
+            ),
         };
         let mut view = load(uri, snap.text.clone(), &mut live)?;
         let mut others = BTreeMap::new();

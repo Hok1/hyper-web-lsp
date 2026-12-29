@@ -433,7 +433,21 @@ impl EditorProvider for WebProvider {
             let mut live = Vec::new();
             let view = match &self.shared {
                 Some(b) => b.view(h, &q.session_id, (uri, text), c, &mut live, false)?,
-                None => hosted::parse(uri, text, c, &q.workspace_id, None, &mut |_| Ok(()))?,
+                None => hosted::parse(
+                    uri,
+                    text,
+                    c,
+                    &q.workspace_id,
+                    None,
+                    &mut |bytes, temporary| {
+                        let lease = h.reserve(bytes)?;
+                        if temporary {
+                            return Ok(Some(lease));
+                        }
+                        live.push(lease);
+                        Ok(None)
+                    },
+                )?,
             };
             render(view)?;
         }
