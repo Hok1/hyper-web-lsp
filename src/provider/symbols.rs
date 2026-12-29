@@ -1,7 +1,18 @@
 //! Saved file-local workspace symbols. No project decisions are persisted here.
 use super::*;
 use shared::{CandidateQuery, CandidateScope, FactWriter, Projected, ProjectionRole};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+
+mod navigation;
+
+pub(super) struct Coverage {
+    proof: CandidateScope,
+    paths: BTreeSet<String>,
+    configs: Vec<String>,
+    declarations: bool,
+    snapshot: u64,
+    _charges: Vec<Lease>,
+}
 
 const MARKER: &str = "names/v1/web";
 const GAP: &str = "!";
@@ -69,6 +80,28 @@ pub(super) fn write(
             },
         ));
     }
+    // Reference binding can cross a rename in either an import or
+    // an export. Index the input spelling, including synthetic default.
+    let words = file.words.iter().map(|(_, w)| w).chain(
+        file.imports
+            .values()
+            .chain(file.exports.values())
+            .map(|(_, w)| w),
+    );
+    let charge = words
+        .clone()
+        .map(|w| w.len() + std::mem::size_of::<String>() + "w:".len())
+        .sum::<usize>();
+    let _words = out.scratch(charge.max(1))?;
+    for word in words {
+        if c.cancelled() {
+            return Err(Error::Cancelled);
+        }
+        keys.push(format!("w:{word}"));
+    }
+    if !file.implements.is_empty() {
+        keys.push("implements".into())
+    }
     keys.sort_unstable();
     keys.dedup();
     out.candidate_keys(&keys)?;
@@ -89,19 +122,34 @@ impl WebProvider {
         c: &Cancellation,
         id: &shared::Analysis,
         generation: u64,
-    ) -> Result<Option<Arc<CandidateScope>>> {
+    ) -> Result<Option<Arc<Coverage>>> {
         if let Some(scope) = self.cache.lock().unwrap().symbols.clone() {
             return Ok(Some(scope));
         }
         let project = Project::at(self.root.clone().ok_or(Error::Invalid)?);
-        let Some(scope) = h.prepare_section(&r.session_id, id, MARKER, c, &mut |uri, _| {
+        let mut paths = BTreeSet::new();
+        let mut configs = Vec::new();
+        let mut declarations = false;
+        let mut charges = Vec::new();
+        let mut snapshot = 0u64;
+        let Some(proof) = h.prepare_section(&r.session_id, id, MARKER, c, &mut |uri, hash| {
             let path = project.relative(uri).ok_or(Error::Denied)?;
             if project.file_url(&path).as_str() != uri {
                 return Ok(ProjectionRole::Unknown);
             }
+            snapshot = snapshot.wrapping_add(self.cursor_key.hash_one((uri, hash, generation)));
+            charges.push(h.reserve(path.len() + std::mem::size_of::<(String, Lease)>() * 2)?);
+            if matches!(
+                path.rsplit('/').next(),
+                Some("tsconfig.json" | "package.json" | "vite.config.js" | "vite.config.ts")
+            ) || path == "pnpm-workspace.yaml"
+            {
+                configs.push(path.clone());
+            }
             // A declaration input can enter via an arbitrary import. Only a
             // verified comment-only reference file has no rows or parse gap.
             if path.ends_with(".d.ts") {
+                declarations = true;
                 let snap = h.read(&r.session_id, uri)?;
                 return Ok(
                     if snap.revision == r.revision
@@ -130,6 +178,7 @@ impl WebProvider {
                     path.rsplit('.').next(),
                     Some("ts" | "tsx" | "js" | "jsx" | "vue")
                 ) {
+                    paths.insert(path);
                     ProjectionRole::Member
                 } else {
                     ProjectionRole::Unknown
@@ -143,7 +192,14 @@ impl WebProvider {
         if cache.generation != generation {
             return Err(Error::Stale);
         }
-        let scope = Arc::new(scope);
+        let scope = Arc::new(Coverage {
+            proof,
+            paths,
+            configs,
+            declarations,
+            snapshot,
+            _charges: charges,
+        });
         cache.symbols = Some(scope.clone());
         Ok(Some(scope))
     }
@@ -173,7 +229,7 @@ impl WebProvider {
             analysis: id,
             proven_keys: Some(&keys),
         };
-        let Some(mut plan) = h.plan_names(&scope, MARKER, query, c)? else {
+        let Some(mut plan) = h.plan_names(&scope.proof, MARKER, query, c)? else {
             return Ok(None);
         };
         let mut identity = r.clone();
@@ -210,7 +266,7 @@ impl WebProvider {
         let mut page = BTreeMap::new();
         let mut gap = false;
         let mut more = false;
-        while h.next_section(&scope, &mut plan, c, &mut |uri, part| {
+        while h.next_section(&scope.proof, &mut plan, c, &mut |uri, part| {
             let Projected::Saved(bytes) = part else {
                 return Err(Error::Unavailable);
             };

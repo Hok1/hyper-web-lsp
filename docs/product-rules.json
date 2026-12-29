@@ -76,5 +76,75 @@
     "boundary": "no name truncation",
     "path": "src/provider/symbols.rs",
     "statement": "+ bytes * 4,"
+  },
+  {
+    "rule": "web-8-ambiguity",
+    "scope": "src/lib.rs",
+    "unit": "module",
+    "basis": "H1 and Core verified section contract",
+    "effect": "multiple module owners",
+    "boundary": "ambiguous imports never prove a direct target",
+    "path": "src/lib.rs",
+    "statement": "trace.ambiguous_module |= all.len() > 1;"
+  },
+  {
+    "rule": "web-9-incomplete",
+    "scope": "src/lib.rs",
+    "unit": "module",
+    "basis": "H1 and Core verified section contract",
+    "effect": "require unique binding",
+    "boundary": "no missing module guessed",
+    "path": "src/lib.rs",
+    "statement": "trace.incomplete |= all.len() != 1;"
+  },
+  {
+    "rule": "web-10-demand",
+    "scope": "src/provider/symbols/navigation.rs",
+    "unit": "query",
+    "basis": "H1 and Core verified section contract",
+    "effect": "collect missing dependency paths",
+    "boundary": "resolve until no required input remains",
+    "path": "src/provider/symbols/navigation.rs",
+    "statement": "missing: Default::default(),"
+  },
+  {
+    "rule": "web-11-trace",
+    "scope": "src/provider/symbols/navigation.rs",
+    "unit": "query",
+    "basis": "H1 and Core verified section contract",
+    "effect": "collect missing dependency paths",
+    "boundary": "resolve until no required input remains",
+    "path": "src/provider/symbols/navigation.rs",
+    "statement": "..Default::default()"
+  },
+  {
+    "rule": "web-12-origin",
+    "scope": "src/provider/symbols/navigation.rs",
+    "unit": "query",
+    "basis": "H1 and Core verified section contract",
+    "effect": "collect missing dependency paths",
+    "boundary": "resolve until no required input remains",
+    "path": "src/provider/symbols/navigation.rs",
+    "statement": "let missing = demand.missing.take();"
+  },
+  {
+    "rule": "web-13-verify",
+    "scope": "src/provider/symbols/navigation.rs",
+    "unit": "query",
+    "basis": "H1 and Core verified section contract",
+    "effect": "collect missing dependency paths",
+    "boundary": "resolve until no required input remains",
+    "path": "src/provider/symbols/navigation.rs",
+    "statement": "let missing = demand.missing.take();"
+  },
+  {
+    "rule": "web-14-inventory",
+    "scope": "src/provider/symbols.rs",
+    "unit": "bytes",
+    "basis": "H1 and Core verified section contract",
+    "effect": "account for manifest keys and leases",
+    "boundary": "no file count limit",
+    "path": "src/provider/symbols.rs",
+    "statement": "charges.push(h.reserve(path.len() + std::mem::size_of::<(String, Lease)>() * 2)?);"
   }
 ]

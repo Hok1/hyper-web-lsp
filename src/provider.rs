@@ -10,7 +10,7 @@ use url::Url;
 #[derive(Default)]
 struct Cache {
     #[cfg(all(windows, feature = "persistent"))]
-    symbols: Option<Arc<shared::CandidateScope>>,
+    symbols: Option<Arc<symbols::Coverage>>,
     generation: u64,
     snapshot: Option<(String, Project, Lease)>,
 }
@@ -284,8 +284,17 @@ impl WebProvider {
         {
             return Ok(page);
         }
-        let (mut uris, manifest) =
-            inventory(h, &r.session_id, r.revision, c, self.require_manifest)?;
+        #[cfg(all(windows, feature = "persistent"))]
+        let ready = self.navigation_scope(h, r, c, generation)?;
+        #[cfg(all(windows, feature = "persistent"))]
+        let scoped = ready.is_some();
+        #[cfg(not(all(windows, feature = "persistent")))]
+        let scoped = false;
+        let (mut uris, manifest) = if scoped {
+            (vec![], true)
+        } else {
+            inventory(h, &r.session_id, r.revision, c, self.require_manifest)?
+        };
         if let Some(doc) = &r.document {
             uris.push(doc.uri.clone())
         }
@@ -391,10 +400,48 @@ impl WebProvider {
                 }
                 load(project, path, uri, s, prepared)
             };
+        #[cfg(all(windows, feature = "persistent"))]
+        if let Some(scope) = ready {
+            match scope.navigate(
+                h,
+                r,
+                c,
+                &self.shared.as_ref().unwrap().spec,
+                &mut project,
+                &mut read,
+            ) {
+                Ok(Some(page)) => {
+                    if c.cancelled() {
+                        return Err(Status::Cancelled);
+                    }
+                    if h.revision() != r.revision
+                        || generation != self.cache.lock().unwrap().generation
+                    {
+                        return Err(Status::Stale);
+                    }
+                    return Ok(page);
+                }
+                Err(Status::Stale) => {
+                    self.cache.lock().unwrap().symbols = None;
+                    return Err(Status::Stale);
+                }
+                Err(status) => return Err(status),
+                Ok(None) => {
+                    // Unsupported projection. Reuse already authorized inputs.
+                    uris = inventory(h, &r.session_id, r.revision, c, true)?.0;
+                    uris.retain(|uri| {
+                        project
+                            .relative(uri)
+                            .is_none_or(|path| !project.texts.contains_key(&path))
+                    });
+                }
+            }
+        }
         // Both Core session inventories describe the same query domain:
         // resident saved inputs plus this session's drafts, or a bound manifest.
         // inventory() already rejects an expired or missing required manifest.
-        if self.shared.is_some()
+        if !scoped
+            && self.shared.is_some()
             && matches!(r.operation, Operation::Definition | Operation::References)
             && r.cursor.is_none()
             && let (Some(doc), Some(pos)) = (&r.document, r.position)
