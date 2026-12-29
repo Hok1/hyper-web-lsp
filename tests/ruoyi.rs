@@ -121,10 +121,12 @@ fn real_navigation() {
         assert_eq!(web.parses(), parsed);
 
         let mut scores = vec![];
-        for v in [
-            raw,
-            serde_json::to_value(core).unwrap(),
-            serde_json::to_value(cached).unwrap(),
+        // The shared Runtime assigns its own revision. Validate each page
+        // against the request that actually produced it.
+        for (v, request) in [
+            (raw, &r),
+            (serde_json::to_value(core).unwrap(), &r),
+            (serde_json::to_value(cached).unwrap(), &current),
         ] {
             let page: Page = serde_json::from_value(v.clone()).unwrap();
             if i >= expected.len() {
@@ -139,7 +141,7 @@ fn real_navigation() {
             }
             scores.push(classify(
                 v["items"].as_array().unwrap(),
-                page.direct(&r).is_some(),
+                page.direct(request).is_some(),
                 &expected[i],
             ));
         }
