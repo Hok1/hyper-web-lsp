@@ -105,7 +105,7 @@ impl Project {
         key.to_string().hash(&mut h);
         self.root.hash(&mut h);
         self.snapshot.hash(&mut h);
-        // The CLI continues in a fresh process: use a deterministic snapshot
+        // Bind continuations to a deterministic snapshot
         // check, including the position rather than trusting an appended offset.
         let cursor = |offset: usize| {
             let mut state = h.clone();

@@ -1,6 +1,6 @@
 # Web 共享文件事实阶段二回执
 
-Windows x64 本地候选，基于 Web 19b2e58。唯一 Core SDK 为 64d3ee84c6891f454077a622d8148971106ce01d，关闭默认特性。SDK 尚未推送。历史审查见 [基线与阶段划分](web-index-audit.md)。
+Windows x64 本地候选，基于 Web 19b2e58。唯一 Core SDK 为 64d3ee84c6891f454077a622d8148971106ce01d，关闭默认特性。SDK 尚未推送。
 
 ## 真实入口
 
@@ -25,7 +25,7 @@ fn example() -> hyper_lsp_core::Result<()> {
 
 - 每个会话保留一个绑定的 WebProvider，使用该 Session 的工作区和 handle。由授权方调用 Runtime.apply。H1 使用 collect，Hosted 代次取 handle.revision()。原 create_provider 兼容普通 HostServices。共享路径不再跨查询保存旧 Project 快照。普通路径原有单槽缓存仍供旧宿主使用。
 - src/provider/shared_web.rs 注册 web 版本 1。配置含工作区、规范根和解析模式。src/provider/hosted.rs 的 parser 一次生成脚本语法树，File 与声明访问器共享该树。Vue 模板表达式逐个另行解析。parses() 统计调用次数，不能等同文件数。序列化私有派生数据时跳过原文、临时计数、取消令牌和语法树。H1 和路由读取 File，Hosted 读取声明与绑定线索。配置、路径别名、重导出、跨文件关系和反向查询仍由 Web 在当前授权视图求解，不在缓存中保存最终跳转。
-- 保留 default=[]，serde 用于共享编码，persistent 单独启用 Core sqlite。CLI 的 storage.rs 和磁盘路径未改。新 Runtime 只在进程内共享。未新增持久化，未修改 H1、Desktop 或旧发布。
+- 保留 default=[]，serde 用于共享编码，persistent 单独启用 Core sqlite。新 Runtime 只在进程内共享。未新增持久化，未修改 H1、Desktop 或旧发布。
 - 预算先扣文本长度 ×16 + 4096 的临时量估值，再限制编码缓冲区。解析器内部和分配器的真实开销未计量。仍需为查询租约、提取和已缓存事实留余量。普通查询仍枚举、读取和按需解码，关系仍受原有 128 次其他文件读取尝试限制。下一阶段可核实解码成本、可见范围与依赖失效，再讨论持久化分区。
 
 ## 验证方法

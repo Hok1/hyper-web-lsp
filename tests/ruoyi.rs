@@ -1,12 +1,7 @@
 use hyper_lsp_core::{Cancellation, LanguageProvider, MemoryHost, Page, Request, collect};
 use hyper_web_lsp::{Project, create_provider};
 use serde_json::{Value, json};
-use std::{
-    fs,
-    io::Write,
-    process::{Command, Stdio},
-    sync::Arc,
-};
+use std::{fs, sync::Arc};
 use url::Url;
 const ROOT: &str = "tests/fixtures/ruoyi";
 const FILES: [&str; 5] = [
@@ -16,51 +11,6 @@ const FILES: [&str; 5] = [
     "src/api/system/user.js",
     "src/api/system/role.js",
 ];
-fn cli() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_hyper-web-lsp"))
-}
-fn stdio(root: &Url, requests: &[Value]) -> Vec<Value> {
-    let mut child = cli()
-        .arg("--stdio")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut input = child.stdin.take().unwrap();
-    let reader = std::thread::spawn(move || child.wait_with_output().unwrap());
-    let mut send = |m: Value| {
-        let body = m.to_string();
-        write!(input, "Content-Length: {}\r\n\r\n{body}", body.len()).unwrap();
-    };
-    send(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"rootUri":root.as_str()}}));
-    send(json!({"jsonrpc":"2.0","method":"initialized","params":{}}));
-    for (i, r) in requests.iter().enumerate() {
-        send(
-            json!({"jsonrpc":"2.0","id":i+2,"method":"textDocument/definition","params":{"textDocument":{"uri":r["document"]["uri"]},"position":r["position"]}}),
-        )
-    }
-    send(json!({"jsonrpc":"2.0","id":requests.len()+2,"method":"shutdown"}));
-    send(json!({"jsonrpc":"2.0","method":"exit"}));
-    drop(input);
-    let out = reader.join().unwrap();
-    assert!(out.status.success());
-    let stdout = String::from_utf8(out.stdout).unwrap();
-    let frames: Vec<Value> = stdout
-        .split("Content-Length: ")
-        .skip(1)
-        .enumerate()
-        .map(|(i, frame)| {
-            let (len, body) = frame.split_once("\r\n\r\n").unwrap();
-            assert_eq!(len.parse::<usize>().unwrap(), body.len());
-            let frame: Value = serde_json::from_str(body).unwrap();
-            assert_eq!(frame["id"], i + 1);
-            assert!(frame.get("error").is_none());
-            frame["result"].clone()
-        })
-        .collect();
-    assert_eq!(frames.len(), requests.len() + 2);
-    frames[1..frames.len() - 1].to_vec()
-}
 fn location(item: &Value) -> Value {
     json!({"uri":item["uri"],"range":item["range"]})
 }
@@ -133,10 +83,8 @@ fn real_navigation() {
             .unwrap();
         queries.push(json!({"contract":"H1","requestId":format!("missing-{module}"),"workspaceId":"W1","sessionId":"S1","revision":7,"operation":"definition","document":{"uri":uri.as_str(),"version":1},"position":{"line":line,"character":character}}));
     }
-    let lsp = stdio(&root, &queries);
     let dir = std::path::Path::new("target");
     fs::create_dir_all(dir).unwrap();
-    let file = dir.join(format!("case-{}.json", std::process::id()));
     let mut report = vec![];
     let mut reached = std::collections::BTreeSet::new();
     let mut parsed = 0;
@@ -172,16 +120,12 @@ fn real_navigation() {
         assert_eq!(again.items, cached.items);
         assert_eq!(web.parses(), parsed);
 
-        fs::write(&file, q.to_string()).unwrap();
-        let out = cli()
-            .args(["query", "--root", ROOT, "--json", "--request"])
-            .arg(&file)
-            .output()
-            .unwrap();
-        assert!(out.status.success());
-        let cli: Value = serde_json::from_slice(&out.stdout).unwrap();
         let mut scores = vec![];
-        for v in [raw, serde_json::to_value(core).unwrap(), cli] {
+        for v in [
+            raw,
+            serde_json::to_value(core).unwrap(),
+            serde_json::to_value(cached).unwrap(),
+        ] {
             let page: Page = serde_json::from_value(v.clone()).unwrap();
             if i >= expected.len() {
                 assert_eq!(page.status, hyper_lsp_core::Status::Partial);
@@ -199,13 +143,6 @@ fn real_navigation() {
                 &expected[i],
             ));
         }
-        let hits = lsp[i].as_array().unwrap();
-        if i < expected.len() {
-            scores.push(classify(hits, hits.len() == 1, &expected[i]));
-        } else {
-            assert!(hits.is_empty());
-            scores.push("empty");
-        }
         report.push(scores);
     }
     eprintln!(
@@ -218,12 +155,18 @@ fn real_navigation() {
     );
     shared.release(&handle, None, "done");
     assert_eq!(budget.in_use(), 0);
-    fs::remove_file(file).unwrap();
+    let observed = json!({
+        "columns": ["library", "core", "shared"],
+        "navigation": &report[..expected.len()],
+        "negative": &report[expected.len()..]
+    });
     fs::write(
         dir.join("navigation.json"),
-        serde_json::to_string_pretty(&json!({"columns":["library","core","cli","stdio"],"navigation":&report[..expected.len()],"negative":&report[expected.len()..]})).unwrap(),
+        serde_json::to_vec_pretty(&observed).unwrap(),
     )
     .unwrap();
+    let oracle: Value = serde_json::from_str(include_str!("../docs/g2/navigation.json")).unwrap();
+    assert_eq!(observed, oracle);
     assert!(
         report[..expected.len()]
             .iter()

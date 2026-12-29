@@ -1,6 +1,6 @@
 # Q68–70 Web 接入回执
 
-从 Web 467fe4200d95bee053cd510186f08a3cfa5cf317 升级。Core 精确 Git rev `ac5c76afda7f66d0abe32e25f8e9d35a874f4aac`，default-features=false。Web 默认 features 即可，Cargo.lock 已更新。仅增加嵌入式扩展，原 LanguageProvider、HTTP routes_page、H1 和 CLI 保持原接口。
+从 Web 467fe4200d95bee053cd510186f08a3cfa5cf317 升级。Core 精确 Git rev `ac5c76afda7f66d0abe32e25f8e9d35a874f4aac`，default-features=false。Web 默认 features 即可，Cargo.lock 已更新。仅增加嵌入式扩展，原 LanguageProvider、HTTP routes_page 和 H1 保持原接口。
 
 通过 [WebProvider](../src/provider/hosted.rs) 实现 Core hosted::HostedProvider。Desktop 使用以下调用方式，示例中的 provider 和 handle 已完成 attach。
 

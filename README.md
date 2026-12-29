@@ -1,48 +1,42 @@
 # hyper-web-lsp
 
-Rust 编写的离线 Web 导航原型，提供 `hyper_web_lsp` 库与 `hyper-web-lsp` 命令。当前版本 0.1.4。输入仅限可信宿主提供的快照，或用户明确指定的本地工程根。分析不启动项目脚本、包管理器或网络请求。
+Windows x64 离线 Web 导航 Rust SDK。由宿主提供授权快照、会话与 Core Runtime。
 
-## 构建与运行
+## 构建与验证
 
 需要支持 Rust 2024 的近期稳定工具链和本机 C/C++ 编译工具，Windows 使用 MSVC。开发机首次构建可先执行 `cargo fetch --locked` 缓存锁定依赖。以下命令在仓库根目录执行。
 
 ```sh
 cargo build --release --locked --offline --lib
-cargo build --release --locked --offline --bin hyper-web-lsp
-cargo run --release --locked --offline -- --version
-cargo run --release --locked --offline -- index --root examples/users --json
-cargo run --release --locked --offline -- query --root examples/users --request examples/request.json --json
-cargo run --release --locked --offline -- --stdio
 ```
 
-最后一条启动使用 Content-Length 帧的 JSON-RPC 服务，等待客户端输入。按唯一的 Content-Length 字节数流式解码，不按声明长度预分配正文。重复长度头、截断帧或非法 JSON 会终止当前连接，避免错误应用编辑。stdio 只声明定义和全文同步，支持打开、全文修改、携带文本的保存、关闭、shutdown 与 exit。初始化时用本地目录的 file URI 作为 rootUri。只返回完整且 exact 的定义。index 输出文件数、复用数和分段耗时。日志与协议输出分离。
+**兼容性变更**：已主动移除独立 CLI、单次命令、stdio 服务及其缓存目录适配器。依赖旧进程的使用方须迁移到下方嵌入式 SDK。仓库不再生成或发布独立可执行包。
 
 ## 最小例子
 
-[Users.vue](examples/users/src/Users.vue) 第 0 行第 27 个 UTF-16 码元位于事件名 `list` 内。经过 [tsconfig](examples/users/tsconfig.json) 的别名解析，目标是 [user.ts](examples/users/src/api/user.ts) 第 0 行 [16,20)。[请求](examples/request.json) 返回 GET /system/user/list，方向 call，原文位于第 1 行 [16,33)。下列测试分别演示库和进程调用，包括生成当前平台的绝对文档 URI。
+[Users.vue](examples/users/src/Users.vue) 第 0 行第 27 个 UTF-16 码元位于事件名 list 内。经过 [tsconfig](examples/users/tsconfig.json) 的别名解析，目标为 [user.ts](examples/users/src/api/user.ts) 第 0 行 [16,20)。
 
 ```sh
 cargo test --offline --locked --test web vue_event
-cargo test --offline --locked --test process cli_h1_document
-cargo test --offline --locked --test process stdio_vue
+cargo test --offline --locked --test g0 --test g2 --test ruoyi
 ```
 
-库调用使用 `Project::default()` 的虚拟根 file:///fixture/ 或 `Project::at` 的目录 URL。由调用者提供已授权、根内、使用正斜杠的相对路径。通过 put 输入快照、bind 绑定工作区及 revision、open/close 管理会话文本，最后调用 query。每个根独立创建 Project，不能用 bind 在根间迁移。CLI 单次调用只回显请求身份，不能证明外部 revision 有效。嵌入场景使用下面的 Core Provider。
+库调用使用 `Project::default()` 的虚拟根 file:///fixture/ 或 `Project::at` 的目录 URL。由调用者提供已授权、根内、使用正斜杠的相对路径。通过 put 输入快照、bind 绑定工作区及 revision、open/close 管理会话文本，最后调用 query。每个根独立创建 Project，不能用 bind 在根间迁移。嵌入场景使用下面的 Core Provider。
 
 ## 能力与限制
 
 | 范围 | 当前实现 | 限制 |
 |---|---|---|
 | TS、JS、TSX、JSX | Tree-sitter 逐文件解析，具名和默认导入、相对路径、paths、重导出、循环保护 | 基础标识符绑定，缺少完整词法作用域、泛型、重载、CommonJS 和对象成员推断。复杂同名遮蔽可能误跳 |
-| Workspace | npm/yarn workspaces 数组及 packages 字段，简单 pnpm 列表，根包入口、显式类型导入 | 仅简单末尾通配符、根配置及部分 exports。CLI 只读直接需要的本地声明，未覆盖传递声明、包子路径、继承配置、复杂 YAML 或 PnP |
+| Workspace | npm/yarn workspaces 数组及 packages 字段，简单 pnpm 列表，根包入口、显式类型导入 | 仅简单末尾通配符、根配置及部分 exports。按需读取直接依赖的本地声明，未覆盖传递声明、包子路径、继承配置、复杂 YAML 或 PnP |
 | Vue 与 React | script/setup、methods、模板指令与插值、PascalCase 标签、JSX 标识符、静态 path/component 候选 | 模板提取是启发式的，复杂嵌套、作用域插槽、宏、异步组件和动态路由可能漏查。前端路由不混入 HTTP |
 | H1 预览 | definition、hover、documentSymbol、workspaceSymbol、显式 typeDefinition、implementation、references、routes | 显式 implements 和静态引用标为 partial。歧义降级为 inferred。定义按实际访问链判断完整性，工作区枚举仍考虑全局解析缺口。未实现完整类型检查、补全或重构 |
 | HTTP | fetch、axios 常见方法、request 配置对象、简单拼接和字面量模板 | 保留共享夹具的原文查询串，查询过滤忽略查询串和片段。未知方法 ANY，动态路径降级。未跟踪客户端实例、跨文件常量或任意封装。匹配后端由 Desktop 负责 |
-| 资源 | 跳过隐藏项、dist、src 目录之外的 build、target、node_modules 和符号链接，检查规范路径。CLI 每批最多 512 份、4 MB，更大文件单独读取。查询仍需保留当前项目语义和源码 | 字节上限不能替代内存租约。独立扫描最多 12 个并发读取，仍需遍历所有文件。stdio 不支持执行中取消。暂勿用于不可信可并发改写的根目录 |
+| 资源 | 宿主负责授权、文件清单和生命周期，Core 管理事实、持久化及租约 | 未能证明完整覆盖时保持 Partial 或完整回退 |
 
 ## 契约与验证
 
-[RuoYi 四入口复核表和 HTTP 双向夹具](docs/g2/README.md)包含 23 个真实导航位置、2 个未挂载依赖负例及 17 对静态路由。
+[RuoYi SDK 复核表和 HTTP 双向夹具](docs/g2/README.md)包含 23 个真实导航位置、2 个未挂载依赖负例及 17 对静态路由。
 
 已固定 [Core editor.v1 read-through](docs/CORE_REVISION) 的 `e77194a6209502e9741ba494b35a529b4e1901f2`，default-features=false。H1 仍为草案。跨文件关系与升级前实测见 [候选回执](docs/relations-candidate.md)。共享 Runtime 和部署说明见 [持久化回执](docs/persisted-web.md)。
 
@@ -65,15 +59,14 @@ cargo test --test g0 --locked --offline
 
 ### 可选持久索引
 
-独立进程默认使用内存。Windows x64 启用 persistent 后，CLI 把当前已保存的源提供给 Core Runtime::open_cached。使用工程外私有目录 HYPER_WEB_CACHE_DIR 或 LOCALAPPDATA 下的 hyper-web-lsp/shared-v1。旧 v3 目录不会读取或删除。派生事实可能含签名、导入、URL 等敏感信息。缓存不可用时回退到当前源码，index 返回 persistent=false。
+Windows x64 下由宿主选择工程外的私有目录并通过 Core Runtime::open_cached 管理持久化。persistent 特性启用 Core SQLite，默认特性为空。
 
 ```sh
-cargo build --release --features persistent --locked --offline
-cargo run --release --features persistent --locked --offline -- index --root examples/users --json
+cargo build --lib --release --features persistent --locked --offline
 cargo test --workspace --features persistent --locked --offline
 ```
 
-每次启动都会重新读取授权文件。Core 按摘要复用文件事实，配置和按需声明重新读取。独立命令行和 stdio 保留原协议适配。嵌入库使用同一个 Runtime 为各会话创建 WebProvider，参见 [测试](tests/shared_web.rs)。
+重启后先由宿主重新授权并校准输入，再按摘要复用保存态事实。草稿隔离在会话内。参见 [共享运行时测试](tests/shared_web.rs)。
 
 ```sh
 cargo fmt --all -- --check
@@ -81,9 +74,8 @@ cargo clippy --workspace --all-targets --locked --offline -- -D warnings
 cargo test --workspace --locked --offline
 ```
 
-在 Windows x64 上先启用 persistent 构建 release，再运行 `pwsh -NoProfile -File scripts/measure.ps1`。脚本在 target 下生成一次性样本，报告写入 target/measurements.json。详见[交接回执](docs/README.md)、[验收要求](docs/acceptance.md)、[第三方依赖](THIRD_PARTY.md)及 [MIT 许可](LICENSE)。
+[SDK 交接](docs/README.md) · [验收要求](docs/acceptance.md) · [第三方依赖](THIRD_PARTY.md) · [MIT 许可](LICENSE)
 
-[独立发布、校验和与体积测量](docs/release.md)
 
 ### editor.v1 局部脚本能力
 

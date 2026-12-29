@@ -1,6 +1,6 @@
 # Web Agent · Hok1/hyper-web-lsp
 
-负责 TypeScript、JavaScript、TSX、JSX、Vue、React 的静态分析，交付 hyper_web_lsp 库与 hyper-web-lsp 的 stdio、CLI。使用 Core 快照和受限索引，不依赖 Java 仓或 AAW。
+负责 TypeScript、JavaScript、TSX、JSX、Vue、React 的静态分析，交付 hyper_web_lsp 嵌入式库。使用 Core 快照和受限索引，不依赖 Java 仓或 AAW。
 
 ## 分步交付
 

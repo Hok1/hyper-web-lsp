@@ -45,6 +45,8 @@ jobs:
             $flags = if ($variant -eq 'persistent') { @('--features','persistent') } else { @() }
             $graph = cargo metadata --format-version 1 --locked --offline --filter-platform x86_64-pc-windows-msvc @flags | ConvertFrom-Json -Depth 100
             if ($LASTEXITCODE) { throw 'cargo metadata failed' }
+            $web = @($graph.packages | Where-Object name -eq 'hyper-web-lsp')
+            if ($web.Count -ne 1 -or @($web[0].targets | Where-Object { $_.kind -contains 'bin' }).Count) { throw 'Expected SDK without a standalone binary' }
             $core = @($graph.packages | Where-Object name -eq 'hyper-lsp-core')
             if ($core.Count -ne 1 -or $core[0].source -cne $expected) { throw 'Core source mismatch' }
             $features = ($graph.resolve.nodes | Where-Object id -eq $core[0].id).features
@@ -76,18 +78,6 @@ jobs:
         shell: pwsh
         run: ./scripts/verify-ruoyi.ps1 -Root tests/fixtures/ruoyi -Executable target/debug/examples/routes_probe.exe -CacheParent $env:RUNNER_TEMP -Group sample
       - run: cargo build --lib --release --locked --offline
-      - run: cargo build --bin hyper-web-lsp --release --locked --offline
-      - shell: pwsh
-        run: |
-          cargo run --release --locked --offline -- index --root examples/users --json > index.json
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cargo run --release --locked --offline -- query --root examples/users --request examples/request.json --json > routes.json
-      - uses: actions/upload-artifact@v4
-        with:
-          name: web-${{ matrix.os }}
-          path: |
-            index.json
-            routes.json
       - name: Record Windows probe identity
         shell: pwsh
         run: |
