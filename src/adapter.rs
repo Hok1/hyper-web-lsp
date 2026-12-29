@@ -38,6 +38,14 @@ impl Project {
         self.query_checked(q, &|| cancelled)
     }
     pub(crate) fn query_checked(&self, q: &Value, cancelled: &dyn Fn() -> bool) -> Value {
+        self.query_demand(q, cancelled, None)
+    }
+    pub(crate) fn query_demand(
+        &self,
+        q: &Value,
+        cancelled: &dyn Fn() -> bool,
+        demand: Option<&Demand<'_>>,
+    ) -> Value {
         let mut result = json!({"contract":"H1","requestId":q["requestId"],"workspaceId":q["workspaceId"],"sessionId":q["sessionId"],"revision":q["revision"],"complete":true,"status":"ok","nextCursor":null,"items":[]});
         if q["document"].is_object() {
             result["document"] = q["document"].clone()
@@ -133,6 +141,7 @@ impl Project {
         let mut items = vec![];
         let mut count = 0usize;
         let resolution = || Resolution {
+            demand,
             cancelled: Some(cancelled),
             ..Default::default()
         };

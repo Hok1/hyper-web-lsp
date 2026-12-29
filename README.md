@@ -116,6 +116,8 @@ Windows CI 的 g2-windows-probe 短期产物包含同次运行验证过的 Debug
 
 ### Windows 工作区符号
 
-启用 Web 的 `persistent` 特性，使用相同 Core 的 SQLite Runtime、`WebAnalysis::install` 和 `provider_with_files`。宿主须提供连续有效的 `trusted_epoch` 与逐文件 `authorized_digest`。先按新分析配置 `symbols-names-v1` 校准保存文件。旧行、未覆盖的声明依赖、草稿和未知成员不能证明就绪时保留原查询。Web 不创建另一份数据库。
+启用 Web 的 `persistent` 特性，使用相同 Core 的 SQLite Runtime、`WebAnalysis::install` 和 `provider_with_files`。宿主须提供连续有效的 `trusted_epoch` 与逐文件 `authorized_digest`。先按新分析配置 `symbols-nav-v1` 校准保存文件。旧行、未覆盖的声明依赖、草稿和未知成员不能证明就绪时保留原查询。Web 不创建另一份数据库。
 
 首次 workspaceSymbol 查询校验整份覆盖，后续换词在同一授权绑定内通过 Core 取声明段。结果按解码相对路径和文件内声明次序分页，非匹配文件的语法缺口仍会产生 Partial。单字符同样由 Core 匹配完整小写名称，空查询读取所有非空声明段和缺口。丢失绑定后从第一页重试。探针使用若依公开切片和合成文件，计时与租约均不能替代 Desktop UI 和进程树测量。
+
+定义、引用和实现共用该覆盖证明及按预算保留的模块路径清单。引用通过单文件词与导入、导出原名查候选，沿改名继续查找。实现筛选显式 implements。最终均由原 H1 绑定器验证，模块缺失、歧义及语法缺口保留原有状态。模块解析用完整授权路径确定优先级，只有语义验证需要的依赖才加载。包含 .d.ts 的导航保留原声明分析路径。首次覆盖校验仍遍历清单，失效后重新校准。此处不改变 Hosted 关系查询。

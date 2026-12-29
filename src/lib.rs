@@ -408,6 +408,19 @@ impl Project {
         needed
     }
     fn modules(&self, path: &str, spec: &str, types: bool, trace: &mut Resolution) -> Vec<String> {
+        // A verified query sees all module paths, including competing modules.
+        // Missing semantic inputs are fetched before any answer is delivered.
+        if let Some(demand) = trace.demand {
+            let all = self.module_candidates(path, spec, types, Some(demand.paths), false);
+            trace.ambiguous_module |= all.len() > 1;
+            trace.incomplete |= all.len() != 1;
+            for key in &all {
+                if !self.files.contains_key(key) {
+                    demand.missing.borrow_mut().insert(key.clone());
+                }
+            }
+            return all;
+        }
         let modules = self.candidates(path, spec, types, None);
         if let Some(inventory) = trace.inventory {
             // Type lookup has a separate package exports policy when passed
@@ -469,6 +482,16 @@ impl Project {
         spec: &str,
         types: bool,
         available: Option<&BTreeSet<String>>,
+    ) -> Vec<String> {
+        self.module_candidates(path, spec, types, available, available.is_some() && types)
+    }
+    fn module_candidates(
+        &self,
+        path: &str,
+        spec: &str,
+        types: bool,
+        available: Option<&BTreeSet<String>>,
+        hosted_types: bool,
     ) -> Vec<String> {
         let mut paths = vec![];
         if spec.starts_with('.') {
@@ -545,7 +568,6 @@ impl Project {
                 }
                 // Hosted completion requires one package owner even when a
                 // duplicate workspace has no readable entry file.
-                let hosted_types = available.is_some() && types;
                 if hosted_types && package_found {
                     return Vec::new();
                 }
@@ -780,8 +802,13 @@ fn byte_at(s: &str, line: usize, col: usize) -> Option<usize> {
 mod provider;
 pub use provider::{RoutePage, WebAnalysis, WebProvider, create_provider};
 
+struct Demand<'a> {
+    paths: &'a BTreeSet<String>,
+    missing: std::cell::RefCell<BTreeSet<String>>,
+}
 #[derive(Default)]
 struct Resolution<'a> {
+    demand: Option<&'a Demand<'a>>,
     inventory: Option<&'a BTreeSet<String>>,
     required: Option<String>,
     ambiguous_module: bool,
