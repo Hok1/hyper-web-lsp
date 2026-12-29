@@ -38,7 +38,7 @@ cargo test --offline --locked --test g0 --test g2 --test ruoyi
 
 [RuoYi SDK 复核表和 HTTP 双向夹具](docs/g2/README.md)包含 23 个真实导航位置、2 个未挂载依赖负例及 17 对静态路由。
 
-已固定 [Core editor.v1 read-through](docs/CORE_REVISION) 的 `e77194a6209502e9741ba494b35a529b4e1901f2`，default-features=false。H1 仍为草案。跨文件关系与升级前实测见 [候选回执](docs/relations-candidate.md)。共享 Runtime 和部署说明见 [持久化回执](docs/persisted-web.md)。
+已固定 [Core editor.v1 read-through](docs/CORE_REVISION) 的 `681feb2456226bc662d0d20cd92365472fd4ef07`，default-features=false。H1 仍为草案。跨文件关系与升级前实测见 [候选回执](docs/relations-candidate.md)。共享 Runtime 和部署说明见 [持久化回执](docs/persisted-web.md)。
 
 ### 嵌入式接入
 
@@ -113,3 +113,9 @@ Windows persistent 探针支持 `-Modes manifest-cached`，需将 WEB_PROBE_CACH
 根目录缺少 tsconfig.json 时，Web 可从授权的 vite.config.js 提取静态 @ 映射。仅识别从 vite 导入的 defineConfig，配置须为直接对象或具有单一顶层返回的箭头函数。resolve.alias 中的 @ 必须经从 path 或 node:path 默认导入的 path.resolve(__dirname, './目录') 指向根内目录。只在已授权候选唯一时解析。动态键、展开、冲突、未挂载配置和歧义保留 Partial。不会运行插件、加载环境变量或执行配置。其他配置入口、运行时插件改写与完整 Vite 解析不在本规则覆盖内。
 
 Windows CI 的 g2-windows-probe 短期产物包含同次运行验证过的 Debug 探针。使用前核对工作流提交、归档摘要和 Record Windows probe identity 步骤中的可执行文件 SHA-256，运行方式见[完整快照清单](docs/g2/full-routes.md)。
+
+### Windows 工作区符号
+
+启用 Web 的 `persistent` 特性，使用相同 Core 的 SQLite Runtime、`WebAnalysis::install` 和 `provider_with_files`。宿主须提供连续有效的 `trusted_epoch` 与逐文件 `authorized_digest`。先按新分析配置 `symbols-names-v1` 校准保存文件。旧行、未覆盖的声明依赖、草稿和未知成员不能证明就绪时保留原查询。Web 不创建另一份数据库。
+
+首次 workspaceSymbol 查询校验整份覆盖，后续换词在同一授权绑定内通过 Core 取声明段。结果按解码相对路径和文件内声明次序分页，非匹配文件的语法缺口仍会产生 Partial。单字符同样由 Core 匹配完整小写名称，空查询读取所有非空声明段和缺口。丢失绑定后从第一页重试。探针使用若依公开切片和合成文件，计时与租约均不能替代 Desktop UI 和进程树测量。
