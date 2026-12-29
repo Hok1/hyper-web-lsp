@@ -25,6 +25,10 @@ const BRIDGE: &str = "file:///fixture/bridge.ts";
 const SERVICE: &str = "file:///fixture/service.ts";
 const CLIENT: &str = "file:///fixture/client.ts";
 const DECOY: &str = "file:///fixture/decoy.ts";
+const CONFIG: &str = "file:///fixture/tsconfig.json";
+const STAR: &str = "file:///fixture/star.ts";
+const CONSUMER: &str = "file:///fixture/consumer.ts";
+const DUP: &str = "file:///fixture/dup.ts";
 fn declarations() -> &'static str {
     static TEXT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     TEXT.get_or_init(|| {
@@ -52,6 +56,12 @@ impl Files {
             DECOY => {
                 "export function getUser() {}\ngetUser(); interface Api {} class Fake implements Api {}"
             }
+            CONFIG => {
+                "{\"compilerOptions\":{\"paths\":{\"@/*\":[\"*\"],\"both\":[\"service\",\"decoy\"]}}}"
+            }
+            STAR => "export * from './bridge'",
+            CONSUMER => "import { fetchUser as call } from '@/star';\ncall()",
+            DUP => "import {getUser} from 'both';\ngetUser()",
             API => API_TEXT,
             EARLY | LATE => declarations(),
             GAP => "function (",
@@ -100,6 +110,22 @@ impl WorkspaceFiles for Files {
             DECOY => [
                 232, 138, 54, 89, 81, 168, 252, 166, 233, 82, 89, 205, 33, 53, 57, 157, 209, 219,
                 112, 246, 129, 113, 241, 4, 108, 72, 142, 52, 168, 155, 35, 59,
+            ],
+            CONFIG => [
+                253, 40, 60, 37, 190, 135, 236, 50, 31, 100, 222, 28, 142, 198, 84, 253, 107, 223,
+                16, 88, 196, 119, 191, 208, 159, 22, 211, 109, 57, 189, 34, 57,
+            ],
+            STAR => [
+                131, 86, 76, 57, 96, 88, 254, 106, 167, 206, 229, 167, 203, 234, 182, 123, 218, 54,
+                202, 10, 147, 132, 34, 148, 112, 218, 216, 241, 150, 240, 0, 116,
+            ],
+            CONSUMER => [
+                96, 182, 41, 205, 132, 235, 134, 218, 210, 143, 45, 110, 240, 133, 0, 159, 175,
+                148, 227, 242, 226, 4, 81, 167, 234, 92, 97, 228, 213, 67, 173, 12,
+            ],
+            DUP => [
+                177, 76, 176, 124, 204, 138, 104, 99, 109, 92, 250, 166, 202, 244, 60, 44, 113,
+                105, 40, 35, 203, 83, 206, 200, 189, 251, 138, 61, 10, 210, 61, 29,
             ],
             API => [
                 37, 129, 195, 34, 162, 209, 46, 19, 94, 100, 27, 54, 148, 97, 117, 62, 79, 147, 81,
@@ -159,6 +185,10 @@ fn check(noise: usize) {
         SERVICE.into(),
         CLIENT.into(),
         DECOY.into(),
+        CONFIG.into(),
+        STAR.into(),
+        CONSUMER.into(),
+        DUP.into(),
         VIEW.to_owned(),
         EARLY.to_owned(),
         GAP.to_owned(),
@@ -180,7 +210,13 @@ fn check(noise: usize) {
         let web = WebAnalysis::install(&rt, ROOT, 2_000_000).unwrap();
         let s = rt.session("A").unwrap();
         if round == 0 {
-            for batch in files.paths.chunks(32) {
+            let members: Vec<_> = files
+                .paths
+                .iter()
+                .filter(|u| u.as_str() != CONFIG)
+                .cloned()
+                .collect();
+            for batch in members.chunks(32) {
                 rt.apply(
                     &batch
                         .iter()
@@ -274,6 +310,7 @@ fn check(noise: usize) {
         assert_eq!(files.visits.load(SeqCst), 0);
         assert_eq!(web.parses(), parsed);
         let mut nav: Request=serde_json::from_value(json!({"contract":"H1","workspaceId":"W","revision":h.revision(),"requestId":"n","sessionId":"A","operation":"definition","document":{"uri":ENTRY,"version":1},"position":{"line":1,"character":1},"limit":1})).unwrap();
+        let original = nav.clone();
         let start = std::time::Instant::now();
         let hit = collect(&p, &h, &nav, &c);
         assert_eq!(
@@ -294,6 +331,11 @@ fn check(noise: usize) {
             if nav.cursor.is_none() {
                 break;
             }
+            if uses.len() == 1 {
+                let mut wrong = nav.clone();
+                wrong.include_declaration = Some(true);
+                assert_eq!(collect(&p, &h, &wrong, &c).status, Status::Stale);
+            }
         }
         assert_eq!(
             uses.iter()
@@ -304,6 +346,12 @@ fn check(noise: usize) {
             "{uses:?}"
         );
         assert!(uses.iter().all(|x| x.uri != DECOY));
+        assert!(
+            uses.iter()
+                .any(|x| x.uri == CONSUMER && x.range.start.line == 1),
+            "{uses:?}"
+        );
+        assert!(!uses.iter().any(|x| x.uri == DUP));
         nav.operation = Operation::Implementation;
         nav.include_declaration = None;
         nav.document.as_mut().unwrap().uri = SERVICE.into();
@@ -325,14 +373,46 @@ fn check(noise: usize) {
         assert_eq!(files.visits.load(SeqCst), 0);
         assert_eq!(files.noise_reads.load(SeqCst), 0);
         assert_eq!(web.parses(), parsed);
+        let mut conflict = original.clone();
+        conflict.document.as_mut().unwrap().uri = DUP.into();
+        let ambiguous = collect(&p, &h, &conflict, &c);
+        assert_eq!(ambiguous.status, Status::Partial, "{ambiguous:?}");
+        assert!(ambiguous.direct(&conflict).is_none());
+        assert_eq!(ambiguous.items.len(), 1);
+        assert!(ambiguous.next_cursor.is_some());
+        conflict.cursor = ambiguous.next_cursor;
+        let tail = collect(&p, &h, &conflict, &c);
+        assert!(tail.next_cursor.is_none());
+        assert_eq!(tail.status, Status::Partial);
+        assert_eq!(tail.items.len(), 1);
+        assert_ne!(tail.items[0].uri, ambiguous.items[0].uri);
+        if noise == 100 {
+            let mut full = hyper_web_lsp::Project::default();
+            for u in &files.paths {
+                let path = full.relative(u).unwrap();
+                full.put(&path, Files::source(u));
+            }
+            let mut reference = original.clone();
+            reference.operation = Operation::References;
+            reference.include_declaration = Some(false);
+            reference.limit = Some(200);
+            let all = full.query(&json!(reference), false);
+            let expected: Page = serde_json::from_value(all).unwrap();
+            assert_eq!(expected.items, uses);
+        }
         let stop = Cancellation::default();
         stop.cancel();
         assert_eq!(collect(&p, &h, &q, &stop).status, Status::Cancelled);
+        assert_eq!(collect(&p, &h, &original, &stop).status, Status::Cancelled);
         files.expired.store(true, SeqCst);
+        let revoked = collect(&p, &h, &original, &c);
+        assert!(!revoked.complete && revoked.items.is_empty());
         let stale = collect(&p, &h, &q, &c);
         assert!(!stale.complete && stale.items.is_empty());
 
         p.release(&h, None, "end");
+        drop((h, p, rt));
+        assert_eq!(budget.in_use(), 0);
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }
