@@ -919,7 +919,9 @@ impl WebProvider {
         let mut extra = Vec::new();
         // Reuse the existing reservation without keeping both parsed views alive.
         let cached = self.cache.lock().unwrap().snapshot.take();
-        let _lease = match cached {
+        // A local view needs only source bytes plus the actual syntax leases.
+        // Drop a larger cached slice first so we never charge both.
+        let _lease = match cached.filter(|_| !matches!(scope, Search::Local)) {
             Some((_, _, lease)) => lease,
             None => h
                 .reserve(if !matches!(scope, Search::Local) {
