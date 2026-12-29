@@ -39,9 +39,9 @@ jobs:
       - name: Isolated Web Release admission
         shell: pwsh
         run: |
-          cargo test --locked --offline --release --features persistent --test shared_web --no-run -j1
+          $artifacts=cargo test --locked --offline --release --features persistent --test shared_web --no-run -j1 --message-format=json
           if ($LASTEXITCODE) {throw 'build'}
-          $test=(Get-ChildItem target/release/deps/shared_web-*.exe | Select-Object -First 1).FullName
+          $test=($artifacts | ConvertFrom-Json | Where-Object { $_.target.name -eq "shared_web" -and $_.executable } | Select-Object -First 1).executable
           foreach ($cap in 100000000,200000000) {
             foreach ($case in 'js','vue','5500','11000','sparse','compact') {
               $env:CAP="$cap"
