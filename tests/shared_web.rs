@@ -1503,6 +1503,15 @@ fn elastic_dense_batch_restores_every_declaration() {
                 session.facts_batch(&views, &c),
                 Err(Error::BudgetExceeded)
             ));
+            // A failed Prepare does not poison these views. Retry below
+            // after the competing workspace returns its lease.
+            assert!(matches!(
+                session.facts_batch_diagnosed(&views, &c, 1),
+                Err(hyper_lsp_core::shared::BatchFailure {
+                    stage: hyper_lsp_core::shared::BatchStage::Prepare,
+                    error: Error::BudgetExceeded,
+                })
+            ));
             assert_eq!(rt.cache_stats().unwrap().writes, 0);
             assert_eq!(budget.in_use(), held);
             drop(peer);

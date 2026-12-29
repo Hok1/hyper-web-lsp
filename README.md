@@ -38,7 +38,7 @@ cargo test --offline --locked --test g0 --test g2 --test ruoyi
 
 [RuoYi SDK 复核表和 HTTP 双向夹具](docs/g2/README.md)包含 23 个真实导航位置、2 个未挂载依赖负例及 17 对静态路由。
 
-已固定 [Core editor.v1 read-through](docs/CORE_REVISION) 的 `681feb2456226bc662d0d20cd92365472fd4ef07`，default-features=false。H1 仍为草案。跨文件关系与升级前实测见 [候选回执](docs/relations-candidate.md)。共享 Runtime 和部署说明见 [持久化回执](docs/persisted-web.md)。
+已固定 [Core editor.v1 read-through](docs/CORE_REVISION) 的 `855a7ba1745aaf7f5a92cde8c2e2c03a709a0fff`，default-features=false。H1 仍为草案。跨文件关系与升级前实测见 [候选回执](docs/relations-candidate.md)。共享 Runtime 和部署说明见 [持久化回执](docs/persisted-web.md)。
 
 ### 嵌入式接入
 
