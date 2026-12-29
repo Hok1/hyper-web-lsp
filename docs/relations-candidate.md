@@ -7,7 +7,7 @@
 - 支持静态单层命名空间、路径别名和命名重导出。多个星号分支须收敛到同一文档和声明。每个查找最多访问 64 个分支，深度限制 32。缺失、循环、越界、命名空间重导出和冲突保守放弃。保留 Partial 和原因。
 - 显式 override 的唯一基础类型签名允许普通必填形参改名。仅放宽标识符名称和排版。可选、剩余、默认值、未知类型和重载不适用此规则。原始签名和 symbol_id 保留。
 - Windows 失败记录见[命名空间](https://github.com/Hok1/hyper-web-lsp/actions/runs/51603154653)、[多分支](https://github.com/Hok1/hyper-web-lsp/actions/runs/51603915065)、[形参改名](https://github.com/Hok1/hyper-web-lsp/actions/runs/51604764058)。本机额外复现 namespace_export 同名误连 1 条，修复后 0 条。
-- 本机按固定 Core 源码快照临时替换依赖，测试后还原清单和锁。cargo test --offline -j1 --features persistent --test hosted_imports --test routes_page --test ruoyi --test shared_web 共 33 项通过。251 条分页含 201 和 251。公开 RuoYi Vue/JS 样本四入口各 23 直达，2 缺依赖无误跳。另用合成 TS 消费者经重导出定位真实 listUser，零基 4 行 16..24，替换为缺失依赖后无边，仅新增一次解析。
+- 本机按固定 Core 源码快照临时替换依赖，测试后还原清单和锁。cargo test --offline -j1 --features persistent --test hosted_imports --test routes_page --test ruoyi --test shared_web 共 33 项通过。251 条分页含 201 和 251。公开 RuoYi Vue/JS 样本 23 直达，2 缺依赖无误跳。另用合成 TS 消费者经重导出定位真实 listUser，零基 4 行 16..24，替换为缺失依赖后无边，仅新增一次解析。
 
 ## 授权样本实测
 

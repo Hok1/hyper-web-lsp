@@ -1,6 +1,6 @@
 # Web G0 / G2 正确性交接
 
-本轮验收代码和样本均来自 Web `55f93429db62cb94382fbd35b1f1978a72d3d0bc`。Core 0.1.0 固定 `c3364269ae39f4f2d31e91491e23af947de7364d`，default-features=false。Web 0.1.0 默认 features 为空，persistent 开启 hyper-lsp-core/sqlite 和 serde。Cargo.lock 未变化，Windows 文件 SHA256 为 `67329EF016BA0B8C939D8018D3F16110C3B74BFAF36D4886A6790D6B63591893`。公共契约与共享夹具未变。解析记录新增块作用域，Web index_version 调为 2，独立缓存目录换为 v3，旧目录不复用。
+当前版本与锁定依赖以 [SDK 说明](../../README.md) 和 [Core 提交](../CORE_REVISION) 为准。
 
 ## 查询完整性
 
@@ -42,20 +42,19 @@
 |22|role · deptTreeSelect|[459, 11](https://github.com/yangzongzhuan/RuoYi-Vue3/blob/2bdbc4b845194759001237fe0a0472509a057e52/src/views/system/role/index.vue#L460)|[113, 16–30](https://github.com/yangzongzhuan/RuoYi-Vue3/blob/2bdbc4b845194759001237fe0a0472509a057e52/src/api/system/role.js#L114)|
 |23|role · deptTreeSelect|[552, 8](https://github.com/yangzongzhuan/RuoYi-Vue3/blob/2bdbc4b845194759001237fe0a0472509a057e52/src/views/system/role/index.vue#L553)|[547, 8–22](https://github.com/yangzongzhuan/RuoYi-Vue3/blob/2bdbc4b845194759001237fe0a0472509a057e52/src/views/system/role/index.vue#L548)|
 
-第 21–23 项专查跨模块同名与局部遮蔽。修复前第 22、23 项在三个 H1 入口均只有候选且含错误候选，stdio 漏查。修复后两个位置分别绑定角色 API 和函数内局部变量。
+第 21–23 项专查跨模块同名与局部遮蔽。修复前第 22、23 项只有候选且含错误候选。修复后两个位置分别绑定角色 API 和函数内局部变量。
 
 ### 结果
 
-[逐项记录](navigation.json)的 navigation 按上表顺序，negative 另列两条缺失依赖。默认与 persistent 两次运行得到相同记录。三个 H1 入口用 Core Page::direct，stdio 仅认可唯一确定的位置。候选列表包含预期为 candidate，不含预期为 wrongCandidate，唯一错误直达为 wrong，空列表为 miss。
+[预期分类](navigation.json)按上表顺序列出 23 个位置和两条负例。tests/ruoyi.rs 从三个嵌入式入口验证同一批 URI、范围和状态，实际结果输出到 target/navigation.json。
 
 |入口|有效样本|正确直达|候选命中|错误候选|错跳|漏查|
 |---|---:|---:|---:|---:|---:|---:|
 |Rust Project::query|23|23|0|0|0|0|
 |Core collect + WebProvider|23|23|0|0|0|0|
-|CLI query|23|23|0|0|0|0|
-|stdio definition|23|23|0|0|0|0|
+|共享 Runtime + WebProvider|23|23|0|0|0|0|
 
-其中模板到脚本 8、跨模块 14、函数内局部 1。另测用户页 [195,47] 的 usePasswordRule、角色页 [379,4] 的 menuTreeselect，两者的目标未挂载。三种 H1 入口均为 partial、complete=false、非空原因和空 items，stdio 均为空。这两项不计入有效样本。四条路径共享分析器，不能把 23 个位置算成 92 个独立用例，不能据此宣称工程总体准确率达标。
+其中模板到脚本 8、跨模块 14、函数内局部 1。另测用户页 [195,47] 的 usePasswordRule、角色页 [379,4] 的 menuTreeselect，两者的目标未挂载。三种 H1 入口均为 partial、complete=false、非空原因和空 items。这两项不计入有效样本。三个入口共享分析器，只有 23 个独立正例，不能据此宣称工程总体准确率达标。
 
 ## HTTP 双向夹具
 
@@ -65,7 +64,7 @@
 
 ## 离线复跑
 
-Windows x64 MSVC，Rust/Cargo 1.97.1。已缓存依赖时在 Web 仓根目录执行以下 PowerShell。两组集成测试分别 34/34 和 35/35，fmt、Clippy、release 构建通过。未跑远程 CI、其他平台或大型性能测试。CLI 校准含进程重启后的全库检查，宿主保存到查询是另一项指标。
+Windows x64 MSVC，已缓存依赖时在 Web 仓根目录执行以下 PowerShell。
 
 ```powershell
 cargo fmt --all -- --check

@@ -2,24 +2,15 @@
   "columns": [
     "library",
     "core",
-    "cli",
-    "stdio"
+    "shared"
   ],
   "navigation": [
     [
       "direct",
       "direct",
-      "direct",
       "direct"
     ],
     [
-      "direct",
-      "direct",
-      "direct",
-      "direct"
-    ],
-    [
-      "direct",
       "direct",
       "direct",
       "direct"
@@ -27,17 +18,9 @@
     [
       "direct",
       "direct",
-      "direct",
       "direct"
     ],
     [
-      "direct",
-      "direct",
-      "direct",
-      "direct"
-    ],
-    [
-      "direct",
       "direct",
       "direct",
       "direct"
@@ -45,17 +28,9 @@
     [
       "direct",
       "direct",
-      "direct",
       "direct"
     ],
     [
-      "direct",
-      "direct",
-      "direct",
-      "direct"
-    ],
-    [
-      "direct",
       "direct",
       "direct",
       "direct"
@@ -63,17 +38,9 @@
     [
       "direct",
       "direct",
-      "direct",
       "direct"
     ],
     [
-      "direct",
-      "direct",
-      "direct",
-      "direct"
-    ],
-    [
-      "direct",
       "direct",
       "direct",
       "direct"
@@ -81,17 +48,9 @@
     [
       "direct",
       "direct",
-      "direct",
       "direct"
     ],
     [
-      "direct",
-      "direct",
-      "direct",
-      "direct"
-    ],
-    [
-      "direct",
       "direct",
       "direct",
       "direct"
@@ -99,17 +58,9 @@
     [
       "direct",
       "direct",
-      "direct",
       "direct"
     ],
     [
-      "direct",
-      "direct",
-      "direct",
-      "direct"
-    ],
-    [
-      "direct",
       "direct",
       "direct",
       "direct"
@@ -117,17 +68,9 @@
     [
       "direct",
       "direct",
-      "direct",
       "direct"
     ],
     [
-      "direct",
-      "direct",
-      "direct",
-      "direct"
-    ],
-    [
-      "direct",
       "direct",
       "direct",
       "direct"
@@ -135,11 +78,44 @@
     [
       "direct",
       "direct",
+      "direct"
+    ],
+    [
+      "direct",
       "direct",
       "direct"
     ],
     [
       "direct",
+      "direct",
+      "direct"
+    ],
+    [
+      "direct",
+      "direct",
+      "direct"
+    ],
+    [
+      "direct",
+      "direct",
+      "direct"
+    ],
+    [
+      "direct",
+      "direct",
+      "direct"
+    ],
+    [
+      "direct",
+      "direct",
+      "direct"
+    ],
+    [
+      "direct",
+      "direct",
+      "direct"
+    ],
+    [
       "direct",
       "direct",
       "direct"
@@ -149,14 +125,12 @@
     [
       "unresolved",
       "unresolved",
-      "unresolved",
-      "empty"
+      "unresolved"
     ],
     [
       "unresolved",
       "unresolved",
-      "unresolved",
-      "empty"
+      "unresolved"
     ]
   ]
 }

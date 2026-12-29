@@ -68,21 +68,8 @@ def synthetic():
 
 
 def compiler():
-    # Strictly scope the existing standalone adapter exception to its cache ancestor check.
     for flags in ([], ["--features", "persistent"]):
-        messages = check_io.diagnostics(Path.cwd(), ["--locked", *flags])
-        for item in messages:
-            if item.get("reason") != "compiler-message":
-                continue
-            msg = item["message"]
-            if (msg.get("code") or {}).get("code") != check_io.IO:
-                continue
-            for span in msg["spans"]:
-                if span["is_primary"] and span["file_name"].replace(chr(92), "/") == "src/storage.rs":
-                    require([t["text"].strip() for t in span["text"]] == [
-                        "let ancestor = dir.ancestors().find(|p| p.exists())?.canonicalize().ok()?;"
-                    ], "unexpected cache adapter I/O")
-        lint(messages, {"src/storage.rs": [check_io.IO]})
+        lint(check_io.diagnostics(Path.cwd(), ["--locked", *flags]), {})
 
     # Reuse the already fetched SQLite crate, without adding a Web dependency.
     packages = tomllib.loads(Path("Cargo.lock").read_text(encoding="utf8"))["package"]
