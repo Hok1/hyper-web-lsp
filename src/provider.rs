@@ -247,6 +247,7 @@ impl WebProvider {
             match self.projected_symbols(h, r, c) {
                 Ok(Some(page)) => return Ok(page),
                 Err(Error::Cancelled) => return Err(Status::Cancelled),
+                Err(Error::Conflict) => return Err(Status::Stale),
                 Err(Error::Stale | Error::Denied) => {
                     self.cache.lock().unwrap().symbols = None;
                     return Err(Status::Stale);

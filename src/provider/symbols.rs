@@ -201,15 +201,16 @@ impl WebProvider {
                 key.0
             )
         };
+        // A mismatched cursor is stale for this request only. It cannot retire the shared proof.
         let after = if let Some(raw) = &r.cursor {
             let mut parts = raw.splitn(4, ':').skip(2);
             let i = parts
                 .next()
                 .and_then(|s| s.parse().ok())
-                .ok_or(Error::Stale)?;
-            let key = (parts.next().ok_or(Error::Stale)?.to_string(), i);
+                .ok_or(Error::Conflict)?;
+            let key = (parts.next().ok_or(Error::Conflict)?.to_string(), i);
             if cursor(&key) != *raw {
-                return Err(Error::Stale);
+                return Err(Error::Conflict);
             }
             Some(key)
         } else {
