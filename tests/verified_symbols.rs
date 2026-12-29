@@ -16,6 +16,19 @@ const VIEW: &str = "file:///fixture/a.vue";
 const API_TEXT: &str = include_str!("fixtures/ruoyi/src/api/system/user.js");
 const VIEW_TEXT: &str = include_str!("fixtures/ruoyi/src/views/system/user/index.vue");
 const OTHER: &str = "export const other=1";
+const EARLY: &str = "file:///fixture/b.ts";
+const LATE: &str = "file:///fixture/%E4%B8%AD.ts";
+const GAP: &str = "file:///fixture/broken.ts";
+
+fn declarations() -> &'static str {
+    static TEXT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    TEXT.get_or_init(|| {
+        (0..113)
+            .map(|i| format!("/*🚀*/export function Äpfel{i}(){{}}\r\n"))
+            .collect()
+    })
+}
+
 struct Files {
     paths: Vec<String>,
     visits: AtomicUsize,
@@ -26,6 +39,8 @@ impl Files {
     fn source(uri: &str) -> &'static str {
         match uri {
             API => API_TEXT,
+            EARLY | LATE => declarations(),
+            GAP => "function (",
             VIEW => VIEW_TEXT,
             _ => OTHER,
         }
@@ -44,6 +59,14 @@ impl WorkspaceFiles for Files {
         }
         // SHA-256 of the exact checked-in fixture bytes and synthetic OTHER.
         Ok(Some(match u {
+            EARLY | LATE => [
+                90, 74, 137, 109, 75, 158, 15, 10, 105, 48, 172, 164, 185, 221, 124, 124, 110, 204,
+                190, 46, 201, 61, 173, 183, 57, 104, 45, 31, 83, 108, 115, 87,
+            ],
+            GAP => [
+                72, 195, 147, 91, 76, 197, 132, 37, 131, 167, 130, 32, 158, 253, 180, 137, 153, 97,
+                49, 64, 86, 68, 199, 78, 28, 3, 118, 50, 18, 233, 28, 244,
+            ],
             API => [
                 37, 129, 195, 34, 162, 209, 46, 19, 94, 100, 27, 54, 148, 97, 117, 62, 79, 147, 81,
                 167, 183, 113, 78, 42, 130, 56, 86, 153, 111, 27, 185, 12,
@@ -80,6 +103,11 @@ impl WorkspaceFiles for Files {
 fn change_symbol_search_without_revisiting_unrelated_files() {
     check(100);
 }
+#[test]
+#[ignore = "paired persistent coverage diagnostic"]
+fn verified_ten_thousand() {
+    check(10_000);
+}
 fn check(noise: usize) {
     let dir = std::env::temp_dir().join(format!(
         "web-verified-{noise}-{}-{}",
@@ -90,7 +118,12 @@ fn check(noise: usize) {
             .as_nanos()
     ));
     std::fs::create_dir(&dir).unwrap();
-    let mut paths = vec![VIEW.to_owned()];
+    let mut paths = vec![
+        LATE.to_owned(),
+        VIEW.to_owned(),
+        EARLY.to_owned(),
+        GAP.to_owned(),
+    ];
     paths.extend((0..noise).map(|i| format!("{ROOT}other{i:05}.ts")));
     paths.push(API.into());
     let files = Arc::new(Files {
@@ -101,6 +134,7 @@ fn check(noise: usize) {
     });
     let c = Cancellation::default();
     for round in 0..2 {
+        files.expired.store(false, SeqCst);
         let budget = Arc::new(Budget::new(32_000_000));
         let rt = Runtime::open_managed("W", ROOT, budget.clone(), &dir, 0).unwrap();
         let web = WebAnalysis::install(&rt, ROOT, 2_000_000).unwrap();
@@ -135,6 +169,7 @@ fn check(noise: usize) {
         let h = p.attach("W", json!({}), 1_000_000).unwrap();
         let mut q:Request=serde_json::from_value(json!({"contract":"H1","workspaceId":"W","revision":h.revision(),"requestId":"q","sessionId":"A","operation":"workspaceSymbol","query":"LiStUsEr","limit":100})).unwrap();
         let parsed = web.parses();
+        let now = std::time::Instant::now();
         let first = collect(&p, &h, &q, &c);
         assert!(
             first.items.iter().any(|item| item.uri == API
@@ -143,9 +178,11 @@ fn check(noise: usize) {
                 && item.range.start.character == 16),
             "{first:?}"
         );
+        let cold = now.elapsed();
         files.visits.store(0, SeqCst);
         files.noise_reads.store(0, SeqCst);
         q.query = Some("andleQuer".into());
+        let now = std::time::Instant::now();
         let next = collect(&p, &h, &q, &c);
         assert!(
             next.items.iter().any(|item| item.uri == VIEW
@@ -153,8 +190,48 @@ fn check(noise: usize) {
                 && item.range.start.line == 282),
             "{next:?}"
         );
+        eprintln!(
+            "verified noise={noise} round={round} cold={cold:?} changed_term={:?} database={} peak_leases={} parses={parsed}",
+            now.elapsed(),
+            rt.cache_stats().unwrap().database_bytes,
+            budget.peak()
+        );
         assert_eq!(files.visits.load(SeqCst), 0);
         assert_eq!(files.noise_reads.load(SeqCst), 0);
+        assert_eq!(web.parses(), parsed);
+        for (limit, term) in [(100, "ä"), (150, "PfEL")] {
+            q.query = Some(term.into());
+            q.limit = Some(limit);
+            q.cursor = None;
+            let mut found = vec![];
+            loop {
+                let page = collect(&p, &h, &q, &c);
+                assert_eq!(page.status, Status::Partial);
+                assert!(!page.complete && page.reason.is_some());
+                found.extend(page.items);
+                assert!(found.len() <= 226);
+                let Some(cursor) = page.next_cursor else {
+                    break;
+                };
+                q.cursor = Some(cursor);
+                let mut wrong = q.clone();
+                wrong.query = Some("another".into());
+                assert_eq!(collect(&p, &h, &wrong, &c).status, Status::Stale);
+            }
+            assert_eq!(found.len(), 226);
+            for (i, item) in found.iter().enumerate() {
+                assert_eq!(item.uri, if i < 113 { EARLY } else { LATE });
+                assert_eq!(item.name, format!("Äpfel{}", i % 113));
+                assert_eq!(item.kind, "function");
+                assert_eq!(item.range.start.line, (i % 113) as u32);
+                assert_eq!(item.range.start.character, 22);
+                assert_eq!(
+                    item.range.end.character,
+                    22 + item.name.encode_utf16().count() as u32
+                );
+            }
+        }
+        assert_eq!(files.visits.load(SeqCst), 0);
         assert_eq!(web.parses(), parsed);
         let stop = Cancellation::default();
         stop.cancel();
@@ -162,7 +239,7 @@ fn check(noise: usize) {
         files.expired.store(true, SeqCst);
         let stale = collect(&p, &h, &q, &c);
         assert!(!stale.complete && stale.items.is_empty());
-        files.expired.store(false, SeqCst);
+
         p.release(&h, None, "end");
     }
     std::fs::remove_dir_all(&dir).unwrap();

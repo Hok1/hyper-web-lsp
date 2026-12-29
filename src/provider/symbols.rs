@@ -36,6 +36,28 @@ pub(super) fn write(
         keys.push(GAP.to_owned())
     }
     let _keys = out.scratch((bytes + keys.len()) * (std::mem::size_of::<String>() + 10))?;
+    // Declaration order usually follows source order. Vue fragments may
+    // restart earlier, in which case recompute only the displaced position.
+    let mut offset = 0;
+    let mut pos = Position {
+        line: 0,
+        character: 0,
+    };
+    let mut locate = |at: usize| -> Result<Position> {
+        if at < offset {
+            pos = position(text, at)?;
+        } else {
+            let delta = position(&text[offset..], at - offset)?;
+            pos.line += delta.line;
+            if delta.line == 0 {
+                pos.character += delta.character;
+            } else {
+                pos.character = delta.character;
+            }
+        }
+        offset = at;
+        Ok(pos)
+    };
     for (name, kind, start, _) in &file.symbols {
         if c.cancelled() {
             return Err(Error::Cancelled);
@@ -51,8 +73,8 @@ pub(super) fn write(
             name,
             kind,
             Range {
-                start: position(text, *start)?,
-                end: position(text, *start + name.len())?,
+                start: locate(*start)?,
+                end: locate(*start + name.len())?,
             },
         ));
     }
