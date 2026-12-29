@@ -2016,3 +2016,24 @@ fn first_references_defer_unrelated_facts_but_follow_renames_and_stars() {
         assert!(locations.contains(&(URI.to_owned(), 1)));
     }
 }
+
+#[test]
+fn dense_business_source_is_admitted_before_parsing_and_retries_after_release() {
+    let budget = Arc::new(Budget::new(100_000_000));
+    let rt = Runtime::new("W", ROOT, budget.clone()).unwrap();
+    let web = WebAnalysis::install(&rt, ROOT, 2_000_000).unwrap();
+    let (p, h) = connect(&rt, &web, "A");
+    let text = format!("const values=[{}];fetch('/tail');", "1,".repeat(40_000));
+    rt.apply(&[saved(&text)]).unwrap();
+    let c = Cancellation::default();
+    let peer = budget.reserve(90_000_000).unwrap();
+    let q = route_request(&h, "/tail");
+    assert!(matches!(
+        p.routes_page(&h, &q, &c),
+        Err(Status::BudgetExceeded)
+    ));
+    assert_eq!(web.parses(), 0, "no tree in saved or live fallback");
+    drop(peer);
+    assert_eq!(p.routes_page(&h, &q, &c).unwrap().items[0].path, "/tail");
+    assert_eq!(web.parses(), 1);
+}
