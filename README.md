@@ -113,3 +113,9 @@ Windows persistent 探针支持 `-Modes manifest-cached`，需将 WEB_PROBE_CACH
 根目录缺少 tsconfig.json 时，Web 可从授权的 vite.config.js 提取静态 @ 映射。仅识别从 vite 导入的 defineConfig，配置须为直接对象或具有单一顶层返回的箭头函数。resolve.alias 中的 @ 必须经从 path 或 node:path 默认导入的 path.resolve(__dirname, './目录') 指向根内目录。只在已授权候选唯一时解析。动态键、展开、冲突、未挂载配置和歧义保留 Partial。不会运行插件、加载环境变量或执行配置。其他配置入口、运行时插件改写与完整 Vite 解析不在本规则覆盖内。
 
 Windows CI 的 g2-windows-probe 短期产物包含同次运行验证过的 Debug 探针。使用前核对工作流提交、归档摘要和 Record Windows probe identity 步骤中的可执行文件 SHA-256，运行方式见[完整快照清单](docs/g2/full-routes.md)。
+
+### Windows 工作区符号
+
+启用 Web 的 `persistent` 特性，使用相同 Core 的 SQLite Runtime、`WebAnalysis::install` 和 `provider_with_files`。宿主须提供连续有效的 `trusted_epoch` 与逐文件 `authorized_digest`。先按新分析配置 `symbols-v1` 校准保存文件。旧行、未覆盖的声明依赖、草稿和未知成员不能证明就绪时保留原查询。Web 不创建另一份数据库。
+
+首次 workspaceSymbol 查询校验整份覆盖，后续换词在同一授权绑定内通过 Core 取声明段。结果按解码相对路径和文件内声明次序分页，非匹配文件的语法缺口仍会产生 Partial。单字符及空查询可能读取全部声明段。丢失绑定后从第一页重试。探针使用若依公开切片和合成文件，计时与租约均不能替代 Desktop UI 和进程树测量。
