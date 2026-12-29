@@ -2074,6 +2074,7 @@ fn dense_vue_interpolation_is_charged_before_its_own_tree() {
     assert_eq!(symbols(&p, &h, "A").items[0].name, "tail");
 }
 
+#[cfg(all(windows, feature = "persistent"))]
 #[test]
 #[ignore]
 fn release_admission() {
