@@ -1,0 +1,272 @@
+//! Saved file-local workspace symbols. No project decisions are persisted here.
+use super::*;
+use shared::{CandidateQuery, CandidateScope, FactWriter, Projected, ProjectionRole};
+use std::collections::BTreeMap;
+
+const MARKER: &str = "web/symbols/1";
+const GAP: &str = "web/incomplete";
+type Row = (String, String, Range);
+
+// The first two lowercase scalars are necessary for a substring match.
+// Single-scalar and empty requests select the complete declaration section.
+fn pair(a: char, b: char) -> String {
+    format!("s:{a}{b}")
+}
+
+pub(super) fn write(
+    file: &crate::File,
+    text: &str,
+    out: &mut FactWriter<'_>,
+    c: &Cancellation,
+) -> Result<()> {
+    if !out.wants_candidate_keys() {
+        return Ok(());
+    }
+    let bytes = file
+        .symbols
+        .iter()
+        .map(|(name, kind, ..)| name.len() + kind.len())
+        .sum::<usize>();
+    let _rows = out.scratch(
+        std::mem::size_of::<Row>() * file.symbols.len() + bytes + MARKER.len() + GAP.len(),
+    )?;
+    let mut rows = Vec::with_capacity(file.symbols.len());
+    let mut keys = vec![MARKER.to_owned()];
+    if file.incomplete {
+        keys.push(GAP.to_owned())
+    }
+    let _keys = out.scratch((bytes + keys.len()) * (std::mem::size_of::<String>() + 10))?;
+    for (name, kind, start, _) in &file.symbols {
+        if c.cancelled() {
+            return Err(Error::Cancelled);
+        }
+        let lower = name.to_lowercase();
+        keys.extend(
+            lower
+                .chars()
+                .zip(lower.chars().skip(1))
+                .map(|(a, b)| pair(a, b)),
+        );
+        rows.push((
+            name,
+            kind,
+            Range {
+                start: position(text, *start)?,
+                end: position(text, *start + name.len())?,
+            },
+        ));
+    }
+    keys.sort_unstable();
+    keys.dedup();
+    out.candidate_keys(&keys)?;
+    let value = (file.incomplete, rows);
+    let mut size = super::shared_web::Count(0);
+    serde_json::to_writer(&mut size, &value).map_err(|_| Error::Invalid)?;
+    let _lease = out.scratch(size.0)?;
+    let mut encoded = Vec::with_capacity(size.0);
+    serde_json::to_writer(&mut encoded, &value).map_err(|_| Error::Invalid)?;
+    out.candidate_section(MARKER, &encoded)
+}
+
+impl WebProvider {
+    fn scope(
+        &self,
+        h: &Handle,
+        r: &Request,
+        c: &Cancellation,
+        id: &shared::Analysis,
+        generation: u64,
+    ) -> Result<Option<Arc<CandidateScope>>> {
+        if let Some(scope) = self.cache.lock().unwrap().symbols.clone() {
+            return Ok(Some(scope));
+        }
+        let project = Project::at(self.root.clone().ok_or(Error::Invalid)?);
+        let Some(scope) = h.prepare_section(&r.session_id, id, MARKER, c, &mut |uri, _| {
+            let path = project.relative(uri).ok_or(Error::Denied)?;
+            if project.file_url(&path).as_str() != uri {
+                return Ok(ProjectionRole::Unknown);
+            }
+            // A declaration input can enter via an arbitrary import. Only a
+            // verified comment-only reference file has no rows or parse gap.
+            if path.ends_with(".d.ts") {
+                let snap = h.read(&r.session_id, uri)?;
+                return Ok(
+                    if snap.revision == r.revision
+                        && snap
+                            .text
+                            .split(['\r', '\n', '\u{2028}', '\u{2029}'])
+                            .all(|s| s.trim().is_empty() || s.starts_with("///"))
+                    {
+                        ProjectionRole::VerifiedContext
+                    } else {
+                        ProjectionRole::Unknown
+                    },
+                );
+            }
+            // Project::put stores these as configuration only. Without
+            // declaration inputs workspace symbols never resolve modules.
+            if matches!(
+                path.rsplit('/').next(),
+                Some("package.json" | "tsconfig.json")
+            ) || path == "pnpm-workspace.yaml"
+            {
+                return Ok(ProjectionRole::VerifiedContext);
+            }
+            Ok(
+                if matches!(
+                    path.rsplit('.').next(),
+                    Some("ts" | "tsx" | "js" | "jsx" | "vue")
+                ) {
+                    ProjectionRole::Member
+                } else {
+                    ProjectionRole::Unknown
+                },
+            )
+        })?
+        else {
+            return Ok(None);
+        };
+        let mut cache = self.cache.lock().unwrap();
+        if cache.generation != generation {
+            return Err(Error::Stale);
+        }
+        let scope = Arc::new(scope);
+        cache.symbols = Some(scope.clone());
+        Ok(Some(scope))
+    }
+
+    pub(super) fn projected_symbols(
+        &self,
+        h: &Handle,
+        r: &Request,
+        c: &Cancellation,
+    ) -> Result<Option<Value>> {
+        let Some(binding) = &self.shared else {
+            return Ok(None);
+        };
+        if !self.require_manifest || r.document.is_some() || r.contract != "H1" {
+            return Ok(None);
+        }
+        let generation = self.cache.lock().unwrap().generation;
+        let id = &binding.spec;
+        let Some(scope) = self.scope(h, r, c, id, generation)? else {
+            return Ok(None);
+        };
+        let needle = r.query.as_deref().unwrap_or("").to_lowercase();
+        let mut chars = needle.chars();
+        let keys = match (chars.next(), chars.next()) {
+            (Some(a), Some(b)) => vec![pair(a, b), GAP.to_owned()],
+            _ => vec![MARKER.to_owned()],
+        };
+        let query = CandidateQuery {
+            session: &r.session_id,
+            revision: r.revision,
+            analysis: id,
+            proven_keys: Some(&keys),
+        };
+        let Some(mut plan) = h.plan_projection(&scope, MARKER, query, c)? else {
+            return Ok(None);
+        };
+        let mut identity = r.clone();
+        identity.cursor = None;
+        identity.request_id.clear();
+        let stamp = serde_json::to_vec(&identity).map_err(|_| Error::Invalid)?;
+        let cursor = |key: &(String, usize)| {
+            format!(
+                "ws:{:016x}:{}:{}",
+                self.cursor_key.hash_one((&stamp, generation, key)),
+                key.1,
+                key.0
+            )
+        };
+        let after = if let Some(raw) = &r.cursor {
+            let mut parts = raw.splitn(4, ':').skip(2);
+            let i = parts
+                .next()
+                .and_then(|s| s.parse().ok())
+                .ok_or(Error::Stale)?;
+            let key = (parts.next().ok_or(Error::Stale)?.to_string(), i);
+            if cursor(&key) != *raw {
+                return Err(Error::Stale);
+            }
+            Some(key)
+        } else {
+            None
+        };
+        let limit = r.limit.unwrap_or(50).clamp(1, 200);
+        let project = Project::at(self.root.clone().ok_or(Error::Invalid)?);
+        // H1 sorts decoded paths, Core sorts encoded URIs. Keep only the
+        // smallest page after the authenticated (path, declaration ordinal).
+        let mut page = BTreeMap::new();
+        let mut gap = false;
+        let mut more = false;
+        while h.next_section(&scope, &mut plan, c, &mut |uri, part| {
+            let Projected::Saved(bytes) = part else {
+                return Err(Error::Unavailable);
+            };
+            let _decode = h.reserve(bytes.len().saturating_mul(4))?;
+            let (partial, rows): (bool, Vec<Row>) =
+                serde_json::from_slice(bytes).map_err(|_| Error::Invalid)?;
+            gap |= partial;
+            let path = project.relative(uri).ok_or(Error::Denied)?;
+            for (i, (name, kind, range)) in rows.into_iter().enumerate() {
+                if c.cancelled() {
+                    return Err(Error::Cancelled);
+                }
+                if !name.to_lowercase().contains(&needle) {
+                    continue;
+                }
+                let key = (path.clone(), i);
+                if after.as_ref().is_some_and(|a| key <= *a) {
+                    continue;
+                }
+                if page.len() == limit {
+                    more = true;
+                    if page.last_key_value().is_some_and(|(last, _)| *last < key) {
+                        continue;
+                    }
+                    page.pop_last();
+                }
+                let lease = h.reserve(
+                    uri.len() + name.len() + kind.len() + path.len() + std::mem::size_of::<Item>(),
+                )?;
+                let item = Item {
+                    uri: uri.into(),
+                    name,
+                    kind,
+                    range,
+                    provider_id: "web".into(),
+                    confidence: Confidence::Exact,
+                    detail: None,
+                    symbol_id: None,
+                    parent_symbol_id: None,
+                    reason: None,
+                };
+                page.insert(key, (item, lease));
+            }
+            Ok(())
+        })? {}
+        if c.cancelled() {
+            return Err(Error::Cancelled);
+        }
+        if h.revision() != r.revision || generation != self.cache.lock().unwrap().generation {
+            return Err(Error::Stale);
+        }
+        let next = if more {
+            page.last_key_value().map(|(key, _)| cursor(key))
+        } else {
+            None
+        };
+        let mut result = r.page(
+            if gap { Status::Partial } else { Status::Ok },
+            page.into_values().map(|(item, _)| item).collect(),
+        );
+        if gap {
+            result.reason = Some(crate::adapter::GAP_REASON.into())
+        }
+        result.next_cursor = next;
+        serde_json::to_value(result)
+            .map(Some)
+            .map_err(|_| Error::Invalid)
+    }
+}

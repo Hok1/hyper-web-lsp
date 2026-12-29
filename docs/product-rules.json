@@ -6,5 +6,75 @@
     "basis": "docs/contract.md H1",
     "effect": "default 50, maximum 200 per response",
     "boundary": "continue through nextCursor until absent; preserve Partial and snapshot checks"
+  },
+  {
+    "rule": "web-1-marker",
+    "scope": "src/provider/symbols.rs",
+    "unit": "version",
+    "basis": "H1 and Core verified section contract",
+    "effect": "seal section alongside facts",
+    "boundary": "missing marker means full fallback",
+    "path": "src/provider/symbols.rs",
+    "statement": "const MARKER: &str = \"web/symbols/1\";"
+  },
+  {
+    "rule": "web-2-pairs",
+    "scope": "src/provider/symbols.rs",
+    "unit": "scalar",
+    "basis": "H1 and Core verified section contract",
+    "effect": "adjacent lowercase pairs",
+    "boundary": "single or empty term selects all",
+    "path": "src/provider/symbols.rs",
+    "statement": ".zip(lower.chars().skip(1))"
+  },
+  {
+    "rule": "web-3-declarations",
+    "scope": "src/provider/symbols.rs",
+    "unit": "path",
+    "basis": "H1 and Core verified section contract",
+    "effect": "declaration dependency boundary",
+    "boundary": "unknown declarations require full resolution",
+    "path": "src/provider/symbols.rs",
+    "statement": "if path.ends_with(\".d.ts\") {"
+  },
+  {
+    "rule": "web-4-comment",
+    "scope": "src/provider/symbols.rs",
+    "unit": "line",
+    "basis": "H1 and Core verified section contract",
+    "effect": "prove empty reference-only declaration input",
+    "boundary": "other content falls back",
+    "path": "src/provider/symbols.rs",
+    "statement": ".all(|s| s.trim().is_empty() || s.starts_with(\"///\"))"
+  },
+  {
+    "rule": "web-5-cursor",
+    "scope": "src/provider/symbols.rs",
+    "unit": "fields",
+    "basis": "H1 and Core verified section contract",
+    "effect": "read signed offset fields",
+    "boundary": "reject changed request or ordinal",
+    "path": "src/provider/symbols.rs",
+    "statement": "let mut parts = raw.splitn(4, ':').skip(2);"
+  },
+  {
+    "rule": "web-6-page",
+    "scope": "src/provider/symbols.rs",
+    "unit": "items",
+    "basis": "H1 and Core verified section contract",
+    "effect": "default 50 max 200",
+    "boundary": "all remaining items via cursor",
+    "path": "src/provider/symbols.rs",
+    "statement": "let limit = r.limit.unwrap_or(50).clamp(1, 200);"
+  },
+  {
+    "rule": "web-7-gap",
+    "scope": "src/provider/symbols.rs",
+    "unit": "status",
+    "basis": "H1 and Core verified section contract",
+    "effect": "global parse gap yields Partial",
+    "boundary": "never promote a sparse page to complete",
+    "path": "src/provider/symbols.rs",
+    "statement": "if gap { Status::Partial } else { Status::Ok },"
   }
 ]

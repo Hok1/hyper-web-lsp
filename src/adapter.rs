@@ -1,4 +1,6 @@
 use super::*;
+pub(super) const GAP_REASON: &str =
+    "incomplete syntax, traversal limit or unavailable module on query path";
 impl Project {
     pub fn bind(&mut self, id: &str, revision: u64) {
         self.binding = Some((id.into(), revision))
@@ -354,8 +356,7 @@ impl Project {
         if result["status"] == "ok" && gap {
             result["status"] = json!("partial");
             result["complete"] = json!(false);
-            result["reason"] =
-                json!("incomplete syntax, traversal limit or unavailable module on query path")
+            result["reason"] = json!(GAP_REASON)
         }
         result["items"] = Value::Array(items);
         result

@@ -22,7 +22,7 @@ pub(super) struct Binding {
     pub session: Arc<Session>,
     working_bytes: usize,
     parses: Arc<AtomicUsize>,
-    spec: Analysis,
+    pub(super) spec: Analysis,
 }
 
 impl WebAnalysis {
@@ -41,6 +41,9 @@ impl WebAnalysis {
         let spec = Analysis {
             provider: "web".into(),
             version: FACT_VERSION,
+            #[cfg(all(windows, feature = "persistent"))]
+            config: serde_json::json!([scope, root, "ts-tsx-vue", "symbols-v1"]).to_string(),
+            #[cfg(not(all(windows, feature = "persistent")))]
             config: serde_json::json!([scope, root, "ts-tsx-vue"]).to_string(),
         };
         let parses = Arc::new(AtomicUsize::default());
@@ -71,6 +74,8 @@ impl WebAnalysis {
             if c.cancelled() {
                 return Err(Error::Cancelled);
             }
+            #[cfg(all(windows, feature = "persistent"))]
+            super::symbols::write(&file, text, out, c)?;
             serde_json::to_writer(out, &(&file, &view)).map_err(|_| Error::Invalid)
         })?;
         Ok(Self {
@@ -276,7 +281,7 @@ impl Binding {
     }
 }
 
-struct Count(usize);
+pub(super) struct Count(pub(super) usize);
 impl std::io::Write for Count {
     fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
         self.0 = self.0.saturating_add(b.len());

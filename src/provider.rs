@@ -1,3 +1,5 @@
+#[cfg(all(windows, feature = "persistent"))]
+mod symbols;
 use super::Project;
 use hyper_lsp_core::*;
 use serde_json::Value;
@@ -7,6 +9,8 @@ use url::Url;
 
 #[derive(Default)]
 struct Cache {
+    #[cfg(all(windows, feature = "persistent"))]
+    symbols: Option<Arc<shared::CandidateScope>>,
     generation: u64,
     snapshot: Option<(String, Project, Lease)>,
 }
@@ -123,6 +127,10 @@ impl LanguageProvider for WebProvider {
         {
             let mut cache = self.cache.lock().unwrap();
             cache.generation = cache.generation.wrapping_add(1);
+            #[cfg(all(windows, feature = "persistent"))]
+            {
+                cache.symbols = None;
+            }
             if cache
                 .snapshot
                 .as_ref()
@@ -233,6 +241,18 @@ impl WebProvider {
         }
         if r.workspace_id != h.workspace || r.revision != h.revision() {
             return Err(Status::Stale);
+        }
+        #[cfg(all(windows, feature = "persistent"))]
+        if r.operation == Operation::WorkspaceSymbol {
+            match self.projected_symbols(h, r, c) {
+                Ok(Some(page)) => return Ok(page),
+                Err(Error::Cancelled) => return Err(Status::Cancelled),
+                Err(Error::Stale | Error::Denied) => {
+                    self.cache.lock().unwrap().symbols = None;
+                    return Err(Status::Stale);
+                }
+                _ => {}
+            }
         }
         let (generation, old) = {
             let mut cache = self.cache.lock().unwrap();
