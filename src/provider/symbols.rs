@@ -3,15 +3,9 @@ use super::*;
 use shared::{CandidateQuery, CandidateScope, FactWriter, Projected, ProjectionRole};
 use std::collections::BTreeMap;
 
-const MARKER: &str = "web/symbols/1";
-const GAP: &str = "web/incomplete";
+const MARKER: &str = "names/v1/web";
+const GAP: &str = "!";
 type Row = (String, String, Range);
-
-// The first two lowercase scalars are necessary for a substring match.
-// Single-scalar and empty requests select the complete declaration section.
-fn pair(a: char, b: char) -> String {
-    format!("s:{a}{b}")
-}
 
 pub(super) fn write(
     file: &crate::File,
@@ -33,9 +27,12 @@ pub(super) fn write(
     let mut rows = Vec::with_capacity(file.symbols.len());
     let mut keys = vec![MARKER.to_owned()];
     if file.incomplete {
-        keys.push(GAP.to_owned())
+        keys.push(format!("{MARKER}:{GAP}"))
     }
-    let _keys = out.scratch((bytes + keys.len()) * (std::mem::size_of::<String>() + 10))?;
+    let _keys = out.scratch(
+        (file.symbols.len() + keys.len()) * (std::mem::size_of::<String>() + MARKER.len() + 1)
+            + bytes * 4,
+    )?;
     // Declaration order usually follows source order. Vue fragments may
     // restart earlier, in which case recompute only the displaced position.
     let mut offset = 0;
@@ -62,13 +59,7 @@ pub(super) fn write(
         if c.cancelled() {
             return Err(Error::Cancelled);
         }
-        let lower = name.to_lowercase();
-        keys.extend(
-            lower
-                .chars()
-                .zip(lower.chars().skip(1))
-                .map(|(a, b)| pair(a, b)),
-        );
+        keys.push(format!("{MARKER}:{}", name.to_lowercase()));
         rows.push((
             name,
             kind,
@@ -175,18 +166,14 @@ impl WebProvider {
             return Ok(None);
         };
         let needle = r.query.as_deref().unwrap_or("").to_lowercase();
-        let mut chars = needle.chars();
-        let keys = match (chars.next(), chars.next()) {
-            (Some(a), Some(b)) => vec![pair(a, b), GAP.to_owned()],
-            _ => vec![MARKER.to_owned()],
-        };
+        let keys = [needle.clone(), GAP.to_owned()];
         let query = CandidateQuery {
             session: &r.session_id,
             revision: r.revision,
             analysis: id,
             proven_keys: Some(&keys),
         };
-        let Some(mut plan) = h.plan_projection(&scope, MARKER, query, c)? else {
+        let Some(mut plan) = h.plan_names(&scope, MARKER, query, c)? else {
             return Ok(None);
         };
         let mut identity = r.clone();

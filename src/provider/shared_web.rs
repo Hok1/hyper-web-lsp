@@ -42,7 +42,7 @@ impl WebAnalysis {
             provider: "web".into(),
             version: FACT_VERSION,
             #[cfg(all(windows, feature = "persistent"))]
-            config: serde_json::json!([scope, root, "ts-tsx-vue", "symbols-v1"]).to_string(),
+            config: serde_json::json!([scope, root, "ts-tsx-vue", "symbols-names-v1"]).to_string(),
             #[cfg(not(all(windows, feature = "persistent")))]
             config: serde_json::json!([scope, root, "ts-tsx-vue"]).to_string(),
         };

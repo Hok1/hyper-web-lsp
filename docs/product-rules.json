@@ -15,17 +15,7 @@
     "effect": "seal section alongside facts",
     "boundary": "missing marker means full fallback",
     "path": "src/provider/symbols.rs",
-    "statement": "const MARKER: &str = \"web/symbols/1\";"
-  },
-  {
-    "rule": "web-2-pairs",
-    "scope": "src/provider/symbols.rs",
-    "unit": "scalar",
-    "basis": "H1 and Core verified section contract",
-    "effect": "adjacent lowercase pairs",
-    "boundary": "single or empty term selects all",
-    "path": "src/provider/symbols.rs",
-    "statement": ".zip(lower.chars().skip(1))"
+    "statement": "const MARKER: &str = \"names/v1/web\";"
   },
   {
     "rule": "web-3-declarations",
@@ -76,5 +66,15 @@
     "boundary": "never promote a sparse page to complete",
     "path": "src/provider/symbols.rs",
     "statement": "if gap { Status::Partial } else { Status::Ok },"
+  },
+  {
+    "rule": "web-7-fold",
+    "scope": "src/provider/symbols.rs",
+    "unit": "bytes",
+    "basis": "H1 and Core verified section contract",
+    "effect": "reserve transient lowercase strings",
+    "boundary": "no name truncation",
+    "path": "src/provider/symbols.rs",
+    "statement": "+ bytes * 4,"
   }
 ]
