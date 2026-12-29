@@ -2016,3 +2016,60 @@ fn first_references_defer_unrelated_facts_but_follow_renames_and_stars() {
         assert!(locations.contains(&(URI.to_owned(), 1)));
     }
 }
+
+#[test]
+fn dense_business_source_is_admitted_before_parsing_and_retries_after_release() {
+    let budget = Arc::new(Budget::new(100_000_000));
+    let rt = Runtime::new("W", ROOT, budget.clone()).unwrap();
+    let web = WebAnalysis::install(&rt, ROOT, 2_000_000).unwrap();
+    let (p, h) = connect(&rt, &web, "A");
+    let text = format!("const values=[{}];fetch('/tail');", "1,".repeat(40_000));
+    rt.apply(&[saved(&text)]).unwrap();
+    let c = Cancellation::default();
+    let peer = budget.reserve(90_000_000).unwrap();
+    let q = route_request(&h, "/tail");
+    assert!(matches!(
+        p.routes_page(&h, &q, &c),
+        Err(Status::BudgetExceeded)
+    ));
+    assert_eq!(web.parses(), 0, "no tree in saved or live fallback");
+    drop(peer);
+    assert_eq!(p.routes_page(&h, &q, &c).unwrap().items[0].path, "/tail");
+    assert_eq!(web.parses(), 1);
+}
+
+#[test]
+fn rejected_dense_draft_does_not_block_clean_session_navigation() {
+    let rt = Runtime::new("W", ROOT, Arc::new(Budget::new(16_000_000))).unwrap();
+    let web = WebAnalysis::install(&rt, ROOT, 2_000_000).unwrap();
+    let (a, h) = connect(&rt, &web, "A");
+    let (b, k) = connect(&rt, &web, "B");
+    let dense = format!("const values=[{}];", "1,".repeat(40_000));
+    rt.apply(&[saved("class Base{}"), edit("A", &dense)])
+        .unwrap();
+    std::thread::scope(|s| {
+        let blocked = s.spawn(|| symbols(&a, &h, "A"));
+        let clean = symbols(&b, &k, "B");
+        assert_eq!(clean.items[0].name, "Base");
+        let denied = blocked.join().unwrap();
+        assert_eq!(denied.status, Status::BudgetExceeded);
+        assert!(!denied.complete && denied.items.is_empty());
+    });
+    assert_eq!(web.parses(), 1);
+}
+
+#[test]
+fn dense_vue_interpolation_is_charged_before_its_own_tree() {
+    let rt = Runtime::new("W", ROOT, Arc::new(Budget::new(16_000_000))).unwrap();
+    let web = WebAnalysis::install(&rt, ROOT, 2_000_000).unwrap();
+    let (p, h) = connect(&rt, &web, "A");
+    let body = format!("<template>{{{{ [{}] }}}}</template>", "1,".repeat(40_000));
+    rt.apply(&[put("dense.vue", &body)]).unwrap();
+    let page = symbols(&p, &h, "A");
+    assert_eq!(page.status, Status::BudgetExceeded);
+    assert!(!page.complete);
+    assert_eq!(web.parses(), 0);
+    rt.apply(&[put("dense.vue", "<script setup>const tail=1</script>")])
+        .unwrap();
+    assert_eq!(symbols(&p, &h, "A").items[0].name, "tail");
+}

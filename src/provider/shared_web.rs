@@ -61,9 +61,12 @@ impl WebAnalysis {
                 c,
                 &workspace,
                 Some((&mut file, &counter)),
-                &mut |bytes| {
+                &mut |bytes, temporary| {
+                    if temporary {
+                        return out.scratch(bytes).map(Some);
+                    }
                     leases.push(out.scratch(bytes)?);
-                    Ok(())
+                    Ok(None)
                 },
             )
             .map_err(|e| match e {
@@ -150,10 +153,13 @@ impl Binding {
             c,
             &h.workspace,
             Some((&mut file, &self.parses)),
-            &mut |bytes| {
+            &mut |bytes, temporary| {
+                if temporary {
+                    return h.reserve(bytes).map(Some);
+                }
                 leases.push(h.reserve(bytes)?);
                 projected = projected.saturating_add(bytes);
-                Ok(())
+                Ok(None)
             },
         )?;
         if c.cancelled() {
