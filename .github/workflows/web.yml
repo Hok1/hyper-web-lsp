@@ -36,6 +36,32 @@ jobs:
           python -B tools/web_gate.py rules contract-core/tools/architecture $env:BASE
       - run: rustup component add rustfmt clippy
       - run: cargo fetch --locked
+      - name: Isolated Web Release admission
+        shell: pwsh
+        run: |
+          cargo test --locked --offline --release --features persistent --test shared_web --no-run -j1
+          if ($LASTEXITCODE) {throw 'build'}
+          $test=(Get-ChildItem target/release/deps/shared_web-*.exe | Select-Object -First 1).FullName
+          foreach ($cap in 100000000,200000000) {
+            foreach ($case in 'js','vue','5500','11000','sparse','compact') {
+              $env:CAP="$cap"
+              $env:PROBE=$case
+              $p=Start-Process -FilePath $test -ArgumentList '--ignored','--exact','release_admission','--nocapture' -PassThru -WindowStyle Hidden -RedirectStandardOutput "$env:RUNNER_TEMP/out" -RedirectStandardError "$env:RUNNER_TEMP/err"
+              $ws=0L
+              $priv=0L
+              while (!$p.HasExited) {
+                $p.Refresh()
+                $ws=[Math]::Max($ws,$p.PeakWorkingSet64)
+                $priv=[Math]::Max($priv,$p.PrivateMemorySize64)
+                Start-Sleep -Milliseconds 5
+              }
+              Get-Content "$env:RUNNER_TEMP/out"
+              Get-Content "$env:RUNNER_TEMP/err"
+              Write-Host "sample $case cap=$cap peakWS=$ws sampledPrivate=$priv exit=$($p.ExitCode)"
+              if ($p.ExitCode) {$failed=$true}
+            }
+          }
+          if ($failed) {throw 'sample failed'}
       - name: Check the resolved Core in both Windows graphs
         shell: pwsh
         run: |

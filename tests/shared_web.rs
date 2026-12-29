@@ -2037,3 +2037,40 @@ fn dense_business_source_is_admitted_before_parsing_and_retries_after_release() 
     assert_eq!(p.routes_page(&h, &q, &c).unwrap().items[0].path, "/tail");
     assert_eq!(web.parses(), 1);
 }
+
+#[test]
+#[ignore]
+fn release_admission() {
+    let key = std::env::var("PROBE").unwrap();
+    let cap: usize = std::env::var("CAP").unwrap().parse().unwrap();
+    let (path,source)=match key.as_str(){
+ "js"=>("api.js",include_str!("fixtures/ruoyi/src/api/system/user.js").to_owned()),
+ "vue"=>("view.vue",include_str!("fixtures/ruoyi/src/views/system/user/index.vue").to_owned()),
+ "compact"=>("business.js",format!("const v=[{}];","1,".repeat(1_000_000))),
+ "sparse"=>("business.ts",format!("/*{}*/export const value=1;","a".repeat(2_000_000))),
+ _=>("orders.ts",(0..key.parse::<usize>().unwrap()).map(|i|format!("export function orderTotal{i}(price: number, quantity: number, discount: number): number {{\n    const subtotal = price * quantity;\n    return Math.max(0, subtotal - discount);\n}}\n\n")).collect::<String>())};
+    let b = Arc::new(Budget::new(cap));
+    let dir = std::env::temp_dir().join(format!("web-probe-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let rt = Runtime::open_managed("W", ROOT, b.clone(), &dir, 0).unwrap();
+    let web = WebAnalysis::install(&rt, ROOT, 2_000_000).unwrap();
+    rt.apply(&[put(path, &source)]).unwrap();
+    let s = rt.session("A").unwrap();
+    let view = s.view(web.spec(), &format!("{ROOT}{path}")).unwrap();
+    let start = std::time::Instant::now();
+    let r = s.facts_batch(&[view], &Cancellation::default()).map(|_| ());
+    println!(
+        "measure key={key} bytes={} cap={cap} peak={} parses={} duration={:?} result={r:?}",
+        source.len(),
+        b.peak(),
+        web.parses(),
+        start.elapsed()
+    );
+    std::thread::sleep(std::time::Duration::from_millis(150));
+    if key == "compact" {
+        assert_eq!(web.parses(), 0);
+        assert!(r.is_err())
+    } else if cap == 200_000_000 || key != "11000" {
+        r.unwrap()
+    }
+}
