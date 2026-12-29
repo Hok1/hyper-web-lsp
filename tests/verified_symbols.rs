@@ -20,6 +20,11 @@ const EARLY: &str = "file:///fixture/b.ts";
 const LATE: &str = "file:///fixture/%E4%B8%AD.ts";
 const GAP: &str = "file:///fixture/broken.ts";
 
+const ENTRY: &str = "file:///fixture/entry.ts";
+const BRIDGE: &str = "file:///fixture/bridge.ts";
+const SERVICE: &str = "file:///fixture/service.ts";
+const CLIENT: &str = "file:///fixture/client.ts";
+const DECOY: &str = "file:///fixture/decoy.ts";
 fn declarations() -> &'static str {
     static TEXT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     TEXT.get_or_init(|| {
@@ -38,6 +43,15 @@ struct Files {
 impl Files {
     fn source(uri: &str) -> &'static str {
         match uri {
+            ENTRY => "import { fetchUser as load } from './bridge';\nload(); load();",
+            BRIDGE => "export { getUser as fetchUser } from './service'",
+            SERVICE => "export interface Api {}\nexport function getUser() {}",
+            CLIENT => {
+                "import type { Api as Remote } from './service';\nclass Live implements Remote {}"
+            }
+            DECOY => {
+                "export function getUser() {}\ngetUser(); interface Api {} class Fake implements Api {}"
+            }
             API => API_TEXT,
             EARLY | LATE => declarations(),
             GAP => "function (",
@@ -67,6 +81,26 @@ impl WorkspaceFiles for Files {
                 72, 195, 147, 91, 76, 197, 132, 37, 131, 167, 130, 32, 158, 253, 180, 137, 153, 97,
                 49, 64, 86, 68, 199, 78, 28, 3, 118, 50, 18, 233, 28, 244,
             ],
+            ENTRY => [
+                176, 74, 77, 36, 22, 36, 46, 104, 118, 24, 52, 6, 105, 223, 116, 163, 167, 148,
+                126, 207, 71, 167, 55, 117, 246, 77, 251, 180, 57, 145, 250, 169,
+            ],
+            BRIDGE => [
+                127, 135, 30, 250, 38, 37, 6, 170, 65, 73, 49, 168, 66, 243, 232, 115, 95, 120,
+                230, 162, 180, 4, 63, 127, 5, 218, 22, 204, 10, 74, 51, 45,
+            ],
+            SERVICE => [
+                60, 84, 55, 58, 21, 55, 216, 186, 170, 109, 98, 74, 40, 55, 82, 35, 16, 24, 194,
+                83, 119, 92, 250, 229, 11, 174, 103, 189, 107, 97, 212, 1,
+            ],
+            CLIENT => [
+                62, 66, 39, 45, 64, 63, 227, 223, 50, 221, 19, 179, 90, 168, 254, 206, 23, 235, 15,
+                144, 179, 239, 134, 59, 30, 244, 111, 15, 161, 61, 72, 206,
+            ],
+            DECOY => [
+                232, 138, 54, 89, 81, 168, 252, 166, 233, 82, 89, 205, 33, 53, 57, 157, 209, 219,
+                112, 246, 129, 113, 241, 4, 108, 72, 142, 52, 168, 155, 35, 59,
+            ],
             API => [
                 37, 129, 195, 34, 162, 209, 46, 19, 94, 100, 27, 54, 148, 97, 117, 62, 79, 147, 81,
                 167, 183, 113, 78, 42, 130, 56, 86, 153, 111, 27, 185, 12,
@@ -92,7 +126,7 @@ impl WorkspaceFiles for Files {
         Ok(())
     }
     fn read(&self, u: &str) -> Result<Arc<str>> {
-        if u != API && u != VIEW {
+        if u.starts_with("file:///fixture/other") {
             self.noise_reads.fetch_add(1, SeqCst);
         }
         Ok(Self::source(u).into())
@@ -120,12 +154,18 @@ fn check(noise: usize) {
     std::fs::create_dir(&dir).unwrap();
     let mut paths = vec![
         LATE.to_owned(),
+        ENTRY.into(),
+        BRIDGE.into(),
+        SERVICE.into(),
+        CLIENT.into(),
+        DECOY.into(),
         VIEW.to_owned(),
         EARLY.to_owned(),
         GAP.to_owned(),
     ];
     paths.extend((0..noise).map(|i| format!("{ROOT}other{i:05}.ts")));
     paths.push(API.into());
+    paths.sort();
     let files = Arc::new(Files {
         paths,
         visits: 0.into(),
@@ -232,6 +272,58 @@ fn check(noise: usize) {
             }
         }
         assert_eq!(files.visits.load(SeqCst), 0);
+        assert_eq!(web.parses(), parsed);
+        let mut nav: Request=serde_json::from_value(json!({"contract":"H1","workspaceId":"W","revision":h.revision(),"requestId":"n","sessionId":"A","operation":"definition","document":{"uri":ENTRY,"version":1},"position":{"line":1,"character":1},"limit":1})).unwrap();
+        let start = std::time::Instant::now();
+        let hit = collect(&p, &h, &nav, &c);
+        assert_eq!(
+            hit.direct(&nav).map(|it| it.uri.as_str()),
+            Some(SERVICE),
+            "{hit:?}"
+        );
+        let definition = start.elapsed();
+        nav.operation = Operation::References;
+        nav.include_declaration = Some(false);
+        let mut uses = vec![];
+        loop {
+            let page = collect(&p, &h, &nav, &c);
+            assert_eq!(page.status, Status::Partial, "{page:?}");
+            assert!(!page.complete);
+            uses.extend(page.items);
+            nav.cursor = page.next_cursor;
+            if nav.cursor.is_none() {
+                break;
+            }
+        }
+        assert_eq!(
+            uses.iter()
+                .filter(|x| x.uri == ENTRY && x.range.start.line == 1)
+                .map(|x| x.range.start.character)
+                .collect::<Vec<_>>(),
+            [0, 8],
+            "{uses:?}"
+        );
+        assert!(uses.iter().all(|x| x.uri != DECOY));
+        nav.operation = Operation::Implementation;
+        nav.include_declaration = None;
+        nav.document.as_mut().unwrap().uri = SERVICE.into();
+        nav.position = Some(Position {
+            line: 0,
+            character: 18,
+        });
+        let imp = collect(&p, &h, &nav, &c);
+        assert_eq!(imp.status, Status::Partial, "{imp:?}");
+        assert_eq!(imp.items.len(), 1, "{imp:?}");
+        assert_eq!(imp.items[0].uri, CLIENT);
+        println!(
+            "navigation noise={noise} round={round} def={definition:?} total={:?} visits={} unrelated={} parses={}",
+            start.elapsed(),
+            files.visits.load(SeqCst),
+            files.noise_reads.load(SeqCst),
+            web.parses() - parsed
+        );
+        assert_eq!(files.visits.load(SeqCst), 0);
+        assert_eq!(files.noise_reads.load(SeqCst), 0);
         assert_eq!(web.parses(), parsed);
         let stop = Cancellation::default();
         stop.cancel();
